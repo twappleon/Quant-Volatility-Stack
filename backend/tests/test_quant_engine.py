@@ -1,0 +1,93 @@
+import math
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from quant_engine import (
+    HARParams,
+    calibrate_har_ols,
+    compute_realized_variance,
+    har_predict_variance,
+    student_t_cdf,
+    student_t_valuation,
+)
+from simulator import QuantStackSimulator
+from live_feeds import LiveFeedManager
+
+
+def test_student_t_cdf_symmetry_and_known_values():
+    assert abs(student_t_cdf(0.0, 4.0) - 0.5) < 1e-9
+    # Symmetry: T(-x) + T(x) = 1
+    for x in [0.5, 1.5, 3.0]:
+        assert abs(student_t_cdf(-x, 5.0) + student_t_cdf(x, 5.0) - 1.0) < 1e-9
+    # Known value for nu=1 (Cauchy): CDF(1) = 0.75
+    assert abs(student_t_cdf(1.0, 1.0) - 0.75) < 1e-7
+    # High nu approaches standard normal: Phi(1.96) ~= 0.975
+    assert abs(student_t_cdf(1.96, 1000.0) - 0.975) < 5e-4
+
+
+def test_har_and_student_t_valuation():
+    prices = [100.0 * math.exp(0.0005 * math.sin(i * 0.3)) for i in range(1000)]
+    params = HARParams(beta_0=-0.2, beta_1=0.4, beta_5=0.35, beta_15=0.2)
+    val_at_strike = student_t_valuation(
+        spot=100.0,
+        strike=100.0,
+        tau_seconds=300.0,
+        horizon_seconds=300.0,
+        prices=prices,
+        har_params=params,
+        nu=4.5,
+    )
+    assert abs(val_at_strike.p_up - 0.5) < 1e-4
+    assert abs(val_at_strike.p_up + val_at_strike.p_down - 1.0) < 1e-9
+
+    val_above = student_t_valuation(
+        spot=101.0,
+        strike=100.0,
+        tau_seconds=300.0,
+        horizon_seconds=300.0,
+        prices=prices,
+        har_params=params,
+        nu=4.5,
+    )
+    assert val_above.p_up > 0.55
+
+
+def test_ols_calibration():
+    rv1 = [0.0001 * (1 + (i % 5)) for i in range(40)]
+    rv5 = [0.00012 * (1 + (i % 3)) for i in range(40)]
+    rv15 = [0.00015 for _ in range(40)]
+    target = [math.exp(-0.3 + 0.5 * math.log(rv1[i]) + 0.3 * math.log(rv5[i]) + 0.2 * math.log(rv15[i])) for i in range(40)]
+    fitted = calibrate_har_ols(rv1, rv5, rv15, target, ridge=1e-6)
+    assert abs(fitted.beta_1 - 0.5) < 0.05
+
+
+def test_simulator_step_and_snapshot():
+    sim = QuantStackSimulator(seed=7)
+    for _ in range(10):
+        sim.step(dt_seconds=1.0)
+    snap = sim.get_snapshot()
+    assert "BTC-15M" in snap["markets"]
+    assert "kpis" in snap
+    assert len(snap["ask_curve"]) == 12
+    assert len(snap["phase_portrait"]) == 5
+
+
+def test_live_feed_parsers():
+    assert LiveFeedManager._match_market_id("Bitcoin Up or Down - 15m") == "BTC-15M"
+    assert LiveFeedManager._match_market_id("Ethereum Up or Down - 15 min") == "ETH-15M"
+    assert LiveFeedManager._match_market_id("Solana Up or Down - 15-minute") == "SOL-15M"
+    assert LiveFeedManager._match_market_id("BTC Up or Down - 5m") == "BTC-5M"
+    assert LiveFeedManager._match_market_id("XRP Up or Down - 5m") == "XRP-5M"
+    assert LiveFeedManager._match_market_id("US Election 2028") is None
+
+    bid, ask, lvls = LiveFeedManager._parse_poly_book(
+        {
+            "bids": [{"price": "0.48", "size": "120"}, {"price": "0.49", "size": "80"}],
+            "asks": [{"price": "0.52", "size": "90"}, {"price": "0.51", "size": "50"}],
+        }
+    )
+    assert bid == 0.49
+    assert ask == 0.51
+    assert lvls[0] == (0.51, 50.0)
