@@ -2,6 +2,8 @@
 
 Polymarket 5m/15m Crypto Up/Down Quantitative Trading Terminal & Paper/Shadow Simulator.
 
+- Telegram: https://t.me/rockettem
+
 ## Core Models
 
 1. **HAR Volatility Model** (`backend/quant_engine.py`):
