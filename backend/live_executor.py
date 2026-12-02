@@ -40,7 +40,8 @@ class OpenOrder:
     side: str
     price: float
     size: float
-    created_at: float
+    filled_size: float = 0.0
+    created_at: float = 0.0
 
 
 class LiveExecutor:
@@ -150,6 +151,9 @@ class LiveExecutor:
         size: float,
         feed_age_sec: float = 0.0,
     ) -> dict[str, Any]:
+        if size < 5.0:
+            return {"submitted": False, "status": "BLOCKED", "reason": f"Order size {size:.2f} < 5.0 min Polymarket shares"}
+
         notional = price * size
         ok, reason = self.check_risk_before_order(market_id, notional, feed_age_sec)
         if not ok:
@@ -174,12 +178,53 @@ class LiveExecutor:
                 side=side,
                 price=price,
                 size=size,
+                filled_size=0.0,
                 created_at=time.time(),
             )
             self.market_exposure_usd[market_id] = self.market_exposure_usd.get(market_id, 0.0) + notional
             return {"submitted": True, "order_id": oid, "response": resp}
         except Exception as exc:
             return {"submitted": False, "status": "ERROR", "reason": str(exc)[:120]}
+
+    def sync_open_orders(self) -> list[dict[str, Any]]:
+        """
+        Poll Polymarket CLOB for real order fill status so inventory only credits
+        confirmed on-chain/CLOB fills (prevents phantom inventory).
+        Returns list of newly filled deltas.
+        """
+        if self._client is None or not self.open_orders:
+            return []
+
+        fills: list[dict[str, Any]] = []
+        done_ids: list[str] = []
+
+        for oid, ord_obj in list(self.open_orders.items()):
+            try:
+                info = self._client.get_order(oid)
+                if not isinstance(info, dict):
+                    continue
+                status = str(info.get("status", "")).upper()
+                matched = float(info.get("size_matched") or 0.0)
+                delta = matched - ord_obj.filled_size
+                if delta > 0.01:
+                    ord_obj.filled_size = matched
+                    fills.append(
+                        {
+                            "order_id": oid,
+                            "market_id": ord_obj.market_id,
+                            "side": ord_obj.side,
+                            "price": ord_obj.price,
+                            "delta_shares": round(delta, 4),
+                        }
+                    )
+                if status in ("MATCHED", "FILLED", "CANCELLED", "CANCELED", "EXPIRED"):
+                    done_ids.append(oid)
+            except Exception:
+                continue
+
+        for oid in done_ids:
+            self.open_orders.pop(oid, None)
+        return fills
 
     def cancel_all(self) -> dict[str, Any]:
         cancelled = len(self.open_orders)

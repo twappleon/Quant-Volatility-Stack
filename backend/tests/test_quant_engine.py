@@ -14,7 +14,7 @@ from quant_engine import (
 )
 from simulator import QuantStackSimulator
 from live_feeds import LiveBookSnapshot, LiveFeedManager
-from live_executor import LiveExecutor
+from live_executor import LiveExecutor, OpenOrder
 from storage import QuantStorage
 
 
@@ -167,3 +167,23 @@ def test_live_executor_safety_lock_and_kill_switch(tmp_path):
     k = ex.trigger_kill_switch("test stop")
     assert k["kill_switch_triggered"] is True
     assert ex.armed is False
+
+
+def test_live_executor_min_shares_and_fill_sync(tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text("LIVE_TRADING_ENABLED=false\n", encoding="utf-8")
+    ex = LiveExecutor(env_path=env_file)
+    res_small = ex.place_limit_order("BTC-15M", "tok_up", "UP", 0.5, 4.0)
+    assert "5.0 min Polymarket shares" in res_small["reason"]
+
+    # Mock client for sync_open_orders
+    class _MockClient:
+        def get_order(self, oid):
+            return {"status": "MATCHED", "size_matched": "6.5"}
+
+    ex._client = _MockClient()
+    ex.open_orders["ord-1"] = OpenOrder("ord-1", "BTC-15M", "tok_up", "UP", 0.52, 6.5)
+    fills = ex.sync_open_orders()
+    assert len(fills) == 1
+    assert fills[0]["delta_shares"] == 6.5
+    assert "ord-1" not in ex.open_orders

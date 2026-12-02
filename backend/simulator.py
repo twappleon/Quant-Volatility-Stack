@@ -635,6 +635,17 @@ class QuantStackSimulator:
         utc_str = time.strftime("%H:%M:%S", time.gmtime(now))
         short_ts = time.strftime("%M:%S", time.gmtime(now))
 
+        # 0. Last-60-second Gamma Protection: cancel resting orders & stop quoting near expiry
+        poly_book_live = self.live_feeds.poly_books.get(st.config.market_id) if self.mode == "shadow" else None
+        tau_rem = max(0.0, poly_book_live.end_ts - now) if poly_book_live else st.tau_seconds
+        if tau_rem < 60.0:
+            if self.live_executor.armed and self.live_executor.open_orders:
+                self.live_executor.cancel_all()
+                self.decision_log.appendleft(
+                    DecisionLogEntry(ts_str=short_ts, tag="risk", message=f"GAMMA GUARD (<60s): Cancelled live orders on {st.config.label}")
+                )
+            return
+
         # 1. Adverse Selection / Spot Jump Guard (last 5 ticks)
         if len(st.prices) >= 6:
             p_old = st.prices[-6]
@@ -708,6 +719,8 @@ class QuantStackSimulator:
             token_id = poly_book.up_token_id if side == "UP" else poly_book.down_token_id
             feed_age = max(0.0, now - min(self.live_feeds.binance_last_ts or now, poly_book.updated_at or now))
             live_sh = round(min(shares, self.live_executor.limits.max_order_usd / px), 2)
+            if live_sh < 5.0:
+                return
             live_res = self.live_executor.place_limit_order(
                 market_id=st.config.market_id,
                 token_id=token_id,
@@ -721,8 +734,14 @@ class QuantStackSimulator:
                     DecisionLogEntry(ts_str=short_ts, tag="risk", message=f"LIVE BLOCKED: {live_res.get('reason')}")
                 )
                 return
-            shares = live_sh
-            cost = shares * px
+            self.decision_log.appendleft(
+                DecisionLogEntry(
+                    ts_str=short_ts,
+                    tag="order",
+                    message=f"LIVE POSTED {action} {st.config.label} @ {px:.2f} | {live_sh:.1f}sh (awaiting CLOB fill)",
+                )
+            )
+            return
 
         if side == "UP":
             st.up_shares += shares
@@ -848,6 +867,28 @@ class QuantStackSimulator:
             return
         self.tick_count += 1
         now = time.time()
+
+        # Reconcile real Polymarket CLOB fills every 3s when live trading is armed
+        if self.mode == "shadow" and self.live_executor.armed and self.tick_count % 3 == 0:
+            for fill in self.live_executor.sync_open_orders():
+                st_m = self.markets.get(fill["market_id"])
+                if not st_m:
+                    continue
+                d_sh = fill["delta_shares"]
+                d_cost = d_sh * fill["price"]
+                if fill["side"] == "UP":
+                    st_m.up_shares += d_sh
+                    st_m.up_cost += d_cost
+                else:
+                    st_m.down_shares += d_sh
+                    st_m.down_cost += d_cost
+                self.decision_log.appendleft(
+                    DecisionLogEntry(
+                        ts_str=time.strftime("%M:%S", time.gmtime(now)),
+                        tag="fill",
+                        message=f"LIVE CLOB FILL {fill['side']} {st_m.config.label} @ {fill['price']:.2f} | +{d_sh:.1f}sh",
+                    )
+                )
 
         for st in self.markets.values():
             self._settle_if_expired(st, now)
