@@ -399,10 +399,10 @@ class LiveFeedManager:
                             except Exception:
                                 pass
 
-                        if end_ts <= now:
+                        horizon = 900.0 if "15M" in mkt_id else 300.0
+                        if end_ts <= now or (end_ts - now) > horizon + 120.0:
                             continue
 
-                        horizon = 900.0 if "15M" in mkt_id else 300.0
                         start_iso = mkt.get("eventStartTime") or ev.get("startDate")
                         start_ts = end_ts - horizon
                         if start_iso:

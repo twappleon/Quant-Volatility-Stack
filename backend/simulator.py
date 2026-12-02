@@ -342,6 +342,17 @@ class QuantStackSimulator:
         if now - st.last_order_ts < self.order_cooldown_sec:
             return
 
+        # Extreme book / empty-liquidity sanity guard in Shadow Mode
+        if self.mode == "shadow":
+            if (
+                st.ask_up < 0.05
+                or st.ask_up > 0.95
+                or st.ask_down < 0.05
+                or st.ask_down > 0.95
+                or (st.ask_up + st.ask_down) < 0.90
+            ):
+                return
+
         fee_up = self.fee_rate * st.ask_up * (1.0 - st.ask_up)
         fee_dn = self.fee_rate * st.ask_down * (1.0 - st.ask_down)
 
