@@ -15,7 +15,14 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
-from quant_engine import HARParams, ValuationResult, student_t_cdf, student_t_valuation
+from quant_engine import (
+    HARParams,
+    ValuationResult,
+    calibrate_har_ols,
+    compute_realized_variance,
+    student_t_cdf,
+    student_t_valuation,
+)
 from live_feeds import LiveFeedManager
 
 
@@ -148,6 +155,7 @@ class QuantStackSimulator:
         self.max_epoch_notional_per_side: float = 400.0
         self.order_cooldown_sec: float = 3.0
         self.mode: str = "sim"  # "sim" | "shadow"
+        self._shadow_calibrated: bool = False
         self.live_feeds: LiveFeedManager = LiveFeedManager()
         self.running: bool = True
         self.tick_count: int = 0
@@ -478,6 +486,7 @@ class QuantStackSimulator:
             self.total_wins = 0
             self.total_losses = 0
             self.flips_count = 0
+            self._shadow_calibrated = False
             self.trades.clear()
             self.pnl_history.clear()
             self.settlement_pnls.clear()
@@ -568,6 +577,28 @@ class QuantStackSimulator:
             else:
                 self._update_orderbook(st, val)
 
+            # Auto-calibrate HAR OLS once real Binance history is loaded in Shadow Mode
+            if self.mode == "shadow" and not self._shadow_calibrated and st.config.market_id == "BTC-15M":
+                hist = self.live_feeds.spot_history.get("BTC", [])
+                if len(hist) >= 360:
+                    rv1_l, rv5_l, rv15_l, tgt_l = [], [], [], []
+                    for idx in range(180, len(hist) - 60, 15):
+                        h_seg = hist[:idx]
+                        f_seg = hist[idx : idx + 60]
+                        rv1_l.append(compute_realized_variance(h_seg, 60))
+                        rv5_l.append(compute_realized_variance(h_seg, 300))
+                        rv15_l.append(compute_realized_variance(h_seg, 900))
+                        tgt_l.append(compute_realized_variance(f_seg, 60))
+                    self.har_params = calibrate_har_ols(rv1_l, rv5_l, rv15_l, tgt_l)
+                    self._shadow_calibrated = True
+                    self.decision_log.appendleft(
+                        DecisionLogEntry(
+                            ts_str=time.strftime("%M:%S", time.gmtime(now)),
+                            tag="model",
+                            message=f"OLS AUTO-FIT HAR: b0={self.har_params.beta_0:.2f} b1={self.har_params.beta_1:.2f} b5={self.har_params.beta_5:.2f} b15={self.har_params.beta_15:.2f}",
+                        )
+                    )
+
             edge_up = val.p_up - st.ask_up
             edge_dn = val.p_down - st.ask_down
             st.edge_history.append(
@@ -588,6 +619,10 @@ class QuantStackSimulator:
                     "book_vol": round(book_implied_vol * 100, 2),
                 }
             )
+
+            # In Shadow Mode, strictly trade ONLY markets with a live Polymarket CLOB orderbook
+            if self.mode == "shadow" and not poly_book:
+                continue
 
             self._evaluate_and_trade(st, val, now)
 

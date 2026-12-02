@@ -268,7 +268,7 @@ def calibrate_har_ols(
     rv5_list: Sequence[float],
     rv15_list: Sequence[float],
     target_v_list: Sequence[float],
-    ridge: float = 1e-3,
+    ridge: float = 0.5,
 ) -> HARParams:
     """
     Calibrate HAR parameters [beta_0, beta_1, beta_5, beta_15] via Ridge-regularized OLS
@@ -296,12 +296,17 @@ def calibrate_har_ols(
                 xtx[r][c] += row[r] * row[c]
 
     for d in range(1, 4):
-        xtx[d][d] += ridge
+        xtx[d][d] += ridge * n * 0.05
 
     betas = _solve_linear_system(xtx, xty)
+    # Guard against collinearity explosion on smooth/interpolated warmup series
+    b0 = max(-3.0, min(3.0, betas[0]))
+    b1 = max(0.05, min(1.0, betas[1]))
+    b5 = max(0.05, min(1.0, betas[2]))
+    b15 = max(0.05, min(1.0, betas[3]))
     return HARParams(
-        beta_0=betas[0],
-        beta_1=betas[1],
-        beta_5=betas[2],
-        beta_15=betas[3],
+        beta_0=b0,
+        beta_1=b1,
+        beta_5=b5,
+        beta_15=b15,
     )
