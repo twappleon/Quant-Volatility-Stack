@@ -299,11 +299,11 @@ def calibrate_har_ols(
         xtx[d][d] += ridge * n * 0.05
 
     betas = _solve_linear_system(xtx, xty)
-    # Guard against collinearity explosion on smooth/interpolated warmup series
-    b0 = max(-3.0, min(3.0, betas[0]))
-    b1 = max(0.05, min(1.0, betas[1]))
-    b5 = max(0.05, min(1.0, betas[2]))
-    b15 = max(0.05, min(1.0, betas[3]))
+    # Guard against collinearity explosion while allowing realistic negative ln(v_1m) intercepts
+    b0 = max(-12.0, min(2.0, betas[0]))
+    b1 = max(0.05, min(0.8, betas[1]))
+    b5 = max(0.05, min(0.8, betas[2]))
+    b15 = max(0.05, min(0.8, betas[3]))
     return HARParams(
         beta_0=b0,
         beta_1=b1,

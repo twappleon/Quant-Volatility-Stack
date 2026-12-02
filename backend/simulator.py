@@ -506,14 +506,14 @@ class QuantStackSimulator:
             fair = val.p_up
             edge = edge_up
             reason = f"dyn_hedge pair_cost={st.down_vwap + px:.3f}"
-        elif edge_up >= self.edge_threshold and edge_up >= edge_dn:
+        elif edge_up >= self.edge_threshold and edge_up >= edge_dn and st.ask_up >= 0.30:
             action = "BUY UP"
             side = "UP"
             px = st.ask_up
             fair = val.p_up
             edge = edge_up
             reason = f"har_t_edge +{edge*100:.1f}c"
-        elif edge_dn >= self.edge_threshold and edge_dn > edge_up:
+        elif edge_dn >= self.edge_threshold and edge_dn > edge_up and st.ask_down >= 0.30:
             action = "BUY DOWN"
             side = "DOWN"
             px = st.ask_down
@@ -676,10 +676,10 @@ class QuantStackSimulator:
         elif st.down_shares > st.up_shares + 10 and quote_up > 0.05 and (st.down_vwap + quote_up <= 0.975):
             action, side, px, fair, edge = "HEDGE", "UP", quote_up, val.p_up, edge_up
             reason = f"guard_hedge pair={st.down_vwap + px:.3f}"
-        elif edge_up >= min_maker_edge and edge_up >= edge_dn and quote_up >= st.bid_up and quote_up > 0.05:
+        elif edge_up >= min_maker_edge and edge_up >= edge_dn and quote_up >= st.bid_up and quote_up >= 0.30:
             action, side, px, fair, edge = "BUY UP", "UP", quote_up, val.p_up, edge_up
             reason = f"guard_bid +{edge*100:.1f}c"
-        elif edge_dn >= min_maker_edge and quote_dn >= st.bid_down and quote_dn > 0.05:
+        elif edge_dn >= min_maker_edge and quote_dn >= st.bid_down and quote_dn >= 0.30:
             action, side, px, fair, edge = "BUY DOWN", "DOWN", quote_dn, val.p_down, edge_dn
             reason = f"guard_bid +{edge*100:.1f}c"
 
