@@ -492,21 +492,32 @@ class QuantStackSimulator:
 
     def _evaluate_maker_quotes(self, st: MarketState, val: ValuationResult, now: float) -> None:
         """
-        Maker Limit-Order Mode (0% taker fee + bid-ask spread capture + inventory skew):
-        Posts resting bids just inside/at best bid when below fair value, skewing aggressively
-        toward the smaller inventory side to lock in matched pairs.
+        Maker Limit-Order Mode with Adverse Selection Guard:
+        1. Spot Jump Guard: cancels/skips quoting if spot jumped sharply in last 5 ticks (toxic flow).
+        2. Strict Margin: requires >= max(2.5c, 0.8 * edge_threshold) below Student-t fair value.
+        3. Guaranteed Pair-Lock Hedge: only hedges opposite side if pair_cost <= 0.975.
         """
         utc_str = time.strftime("%H:%M:%S", time.gmtime(now))
         short_ts = time.strftime("%M:%S", time.gmtime(now))
 
-        # Inventory skew in cents: positive skew means we hold excess UP, so penalize UP bid & boost DOWN bid
-        net_sh = st.up_shares - st.down_shares
-        skew = max(-0.04, min(0.04, net_sh / 800.0 * 0.03))
+        # 1. Adverse Selection / Spot Jump Guard (last 5 ticks)
+        if len(st.prices) >= 6:
+            p_old = st.prices[-6]
+            p_now = st.prices[-1]
+            if p_old > 0 and p_now > 0:
+                ret_5 = abs(math.log(p_now / p_old))
+                expected_5 = val.s_tau / math.sqrt(max(1.0, st.tau_seconds / 5.0))
+                if ret_5 > 2.2 * expected_5:
+                    return
 
-        min_maker_edge = max(0.01, self.edge_threshold * 0.5)
-        # Join/improve best bid by 1 tick without crossing ask
-        quote_up = round(min(st.ask_up - 0.01, max(st.bid_up, st.bid_up + 0.01), val.p_up - min_maker_edge - max(0.0, skew)), 3)
-        quote_dn = round(min(st.ask_down - 0.01, max(st.bid_down, st.bid_down + 0.01), val.p_down - min_maker_edge - max(0.0, -skew)), 3)
+        # 2. Inventory skew penalty
+        net_sh = st.up_shares - st.down_shares
+        skew = max(-0.04, min(0.04, net_sh / 600.0 * 0.03))
+
+        min_maker_edge = max(0.025, self.edge_threshold * 0.8)
+        # Never cross ask; quote at most fair - min_maker_edge - skew
+        quote_up = round(min(st.ask_up - 0.01, st.bid_up + 0.01, val.p_up - min_maker_edge - max(0.0, skew)), 3)
+        quote_dn = round(min(st.ask_down - 0.01, st.bid_down + 0.01, val.p_down - min_maker_edge - max(0.0, -skew)), 3)
 
         edge_up = val.p_up - quote_up
         edge_dn = val.p_down - quote_dn
@@ -518,19 +529,19 @@ class QuantStackSimulator:
         edge: float = 0.0
         reason: str = ""
 
-        # Prefer hedging opposite side if inventory is skewed and pair_cost < 0.99
-        if st.up_shares > st.down_shares + 10 and quote_dn > 0.03 and (st.up_vwap + quote_dn < 0.99) and edge_dn >= min_maker_edge * 0.5:
+        # 3. Prefer risk-free matched-pair hedge when pair_cost <= 0.975
+        if st.up_shares > st.down_shares + 10 and quote_dn > 0.05 and (st.up_vwap + quote_dn <= 0.975):
             action, side, px, fair, edge = "HEDGE", "DOWN", quote_dn, val.p_down, edge_dn
-            reason = f"maker_hedge pair={st.up_vwap + px:.3f}"
-        elif st.down_shares > st.up_shares + 10 and quote_up > 0.03 and (st.down_vwap + quote_up < 0.99) and edge_up >= min_maker_edge * 0.5:
+            reason = f"guard_hedge pair={st.up_vwap + px:.3f}"
+        elif st.down_shares > st.up_shares + 10 and quote_up > 0.05 and (st.down_vwap + quote_up <= 0.975):
             action, side, px, fair, edge = "HEDGE", "UP", quote_up, val.p_up, edge_up
-            reason = f"maker_hedge pair={st.down_vwap + px:.3f}"
-        elif edge_up >= min_maker_edge and edge_up >= edge_dn and quote_up > 0.03:
+            reason = f"guard_hedge pair={st.down_vwap + px:.3f}"
+        elif edge_up >= min_maker_edge and edge_up >= edge_dn and quote_up >= st.bid_up and quote_up > 0.05:
             action, side, px, fair, edge = "BUY UP", "UP", quote_up, val.p_up, edge_up
-            reason = f"maker_bid +{edge*100:.1f}c"
-        elif edge_dn >= min_maker_edge and quote_dn > 0.03:
+            reason = f"guard_bid +{edge*100:.1f}c"
+        elif edge_dn >= min_maker_edge and quote_dn >= st.bid_down and quote_dn > 0.05:
             action, side, px, fair, edge = "BUY DOWN", "DOWN", quote_dn, val.p_down, edge_dn
-            reason = f"maker_bid +{edge*100:.1f}c"
+            reason = f"guard_bid +{edge*100:.1f}c"
 
         if not action or not side or px <= 0.02:
             return
