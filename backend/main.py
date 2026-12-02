@@ -60,6 +60,7 @@ app.add_middleware(
 
 class ConfigUpdate(BaseModel):
     mode: str | None = None
+    execution_mode: str | None = None
     nu: float | None = None
     edge_threshold_cents: float | None = None
     base_order_notional: float | None = None
@@ -85,6 +86,8 @@ def get_snapshot() -> dict[str, Any]:
 async def update_config(cfg: ConfigUpdate) -> dict[str, Any]:
     if cfg.mode is not None:
         sim.set_mode(cfg.mode)
+    if cfg.execution_mode in ("maker", "taker"):
+        sim.execution_mode = cfg.execution_mode
     if cfg.nu is not None:
         sim.nu = max(2.1, min(30.0, cfg.nu))
     if cfg.edge_threshold_cents is not None:

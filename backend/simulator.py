@@ -155,6 +155,7 @@ class QuantStackSimulator:
         self.max_epoch_notional_per_side: float = 400.0
         self.order_cooldown_sec: float = 3.0
         self.mode: str = "sim"  # "sim" | "shadow"
+        self.execution_mode: str = "maker"  # "maker" | "taker"
         self._shadow_calibrated: bool = False
         self.live_feeds: LiveFeedManager = LiveFeedManager()
         self.running: bool = True
@@ -353,6 +354,10 @@ class QuantStackSimulator:
             ):
                 return
 
+        if self.execution_mode == "maker":
+            self._evaluate_maker_quotes(st, val, now)
+            return
+
         fee_up = self.fee_rate * st.ask_up * (1.0 - st.ask_up)
         fee_dn = self.fee_rate * st.ask_down * (1.0 - st.ask_down)
 
@@ -484,6 +489,106 @@ class QuantStackSimulator:
                     message=f"{action} {st.config.label} @ {px:.2f} | fair {fair:.2f} ({edge*100:+.1f}c) | {shares:.0f}sh",
                 )
             )
+
+    def _evaluate_maker_quotes(self, st: MarketState, val: ValuationResult, now: float) -> None:
+        """
+        Maker Limit-Order Mode (0% taker fee + bid-ask spread capture + inventory skew):
+        Posts resting bids just inside/at best bid when below fair value, skewing aggressively
+        toward the smaller inventory side to lock in matched pairs.
+        """
+        utc_str = time.strftime("%H:%M:%S", time.gmtime(now))
+        short_ts = time.strftime("%M:%S", time.gmtime(now))
+
+        # Inventory skew in cents: positive skew means we hold excess UP, so penalize UP bid & boost DOWN bid
+        net_sh = st.up_shares - st.down_shares
+        skew = max(-0.04, min(0.04, net_sh / 800.0 * 0.03))
+
+        min_maker_edge = max(0.01, self.edge_threshold * 0.5)
+        # Join/improve best bid by 1 tick without crossing ask
+        quote_up = round(min(st.ask_up - 0.01, max(st.bid_up, st.bid_up + 0.01), val.p_up - min_maker_edge - max(0.0, skew)), 3)
+        quote_dn = round(min(st.ask_down - 0.01, max(st.bid_down, st.bid_down + 0.01), val.p_down - min_maker_edge - max(0.0, -skew)), 3)
+
+        edge_up = val.p_up - quote_up
+        edge_dn = val.p_down - quote_dn
+
+        action: str | None = None
+        side: str | None = None
+        px: float = 0.0
+        fair: float = 0.0
+        edge: float = 0.0
+        reason: str = ""
+
+        # Prefer hedging opposite side if inventory is skewed and pair_cost < 0.99
+        if st.up_shares > st.down_shares + 10 and quote_dn > 0.03 and (st.up_vwap + quote_dn < 0.99) and edge_dn >= min_maker_edge * 0.5:
+            action, side, px, fair, edge = "HEDGE", "DOWN", quote_dn, val.p_down, edge_dn
+            reason = f"maker_hedge pair={st.up_vwap + px:.3f}"
+        elif st.down_shares > st.up_shares + 10 and quote_up > 0.03 and (st.down_vwap + quote_up < 0.99) and edge_up >= min_maker_edge * 0.5:
+            action, side, px, fair, edge = "HEDGE", "UP", quote_up, val.p_up, edge_up
+            reason = f"maker_hedge pair={st.down_vwap + px:.3f}"
+        elif edge_up >= min_maker_edge and edge_up >= edge_dn and quote_up > 0.03:
+            action, side, px, fair, edge = "BUY UP", "UP", quote_up, val.p_up, edge_up
+            reason = f"maker_bid +{edge*100:.1f}c"
+        elif edge_dn >= min_maker_edge and quote_dn > 0.03:
+            action, side, px, fair, edge = "BUY DOWN", "DOWN", quote_dn, val.p_down, edge_dn
+            reason = f"maker_bid +{edge*100:.1f}c"
+
+        if not action or not side or px <= 0.02:
+            return
+
+        # Simulate resting limit fill probability (~38% when at top-of-book)
+        if self.rng.random() > 0.38:
+            return
+
+        current_side_cost = st.up_cost if side == "UP" else st.down_cost
+        remaining_cap = self.max_epoch_notional_per_side - current_side_cost
+        if remaining_cap < 5.0:
+            return
+
+        target_notional = min(remaining_cap, round(self.base_order_notional * self.rng.uniform(0.7, 1.3), 2))
+        shares = round(target_notional / px, 1)
+        cost = shares * px
+        st.last_order_ts = now
+
+        if side == "UP":
+            st.up_shares += shares
+            st.up_cost += cost
+        else:
+            st.down_shares += shares
+            st.down_cost += cost
+
+        if action in ("FLIP", "HEDGE"):
+            self.flips_count += 1
+
+        ev = TradeEvent(
+            id=self.trade_seq,
+            ts=now,
+            utc_str=utc_str,
+            market_id=st.config.market_id,
+            contract_num=st.contract_num,
+            action=action,
+            side=side,
+            price=px,
+            shares=shares,
+            notional=round(cost, 2),
+            fair_p=round(fair, 3),
+            edge=round(edge, 4),
+            reason=reason,
+        )
+        self.trade_seq += 1
+        self.trades.appendleft(ev)
+
+        row_idx = min(5, list(self.markets.keys()).index(st.config.market_id))
+        for r in range(6):
+            self.fill_grid[r] = self.fill_grid[r][1:] + [0]
+        self.fill_grid[row_idx][-1] += 1
+
+        self.decision_log.appendleft(
+            DecisionLogEntry(
+                ts_str=short_ts,
+                tag="flip" if action == "HEDGE" else "order",
+                message=f"MAKER {action} {st.config.label} @ {px:.2f} | fair {fair:.2f} ({edge*100:+.1f}c) | {shares:.0f}sh",
+            )
+        )
 
     def set_mode(self, mode: str) -> None:
         if mode not in ("sim", "shadow"):
@@ -706,6 +811,7 @@ class QuantStackSimulator:
 
         return {
             "mode": self.mode,
+            "execution_mode": self.execution_mode,
             "feed_status": {
                 "binance_connected": self.live_feeds.binance_connected,
                 "spot_source": self.live_feeds.spot_source,

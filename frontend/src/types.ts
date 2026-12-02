@@ -93,6 +93,7 @@ export interface PhasePoint {
 
 export interface SnapshotPayload {
   mode: 'sim' | 'shadow';
+  execution_mode: 'maker' | 'taker';
   feed_status: {
     binance_connected: boolean;
     spot_source: string;

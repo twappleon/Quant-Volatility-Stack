@@ -204,6 +204,13 @@ export default function App() {
         {/* Action Buttons */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <button
+            className={`btn-term ${snap.execution_mode === 'maker' ? 'active' : ''}`}
+            onClick={() => postConfig({ execution_mode: snap.execution_mode === 'maker' ? 'taker' : 'maker' })}
+            title="Toggle between Maker (0% fee limit bids + inventory skew) and Taker (cross ask)"
+          >
+            {snap.execution_mode === 'maker' ? 'MAKER (0% FEE)' : 'TAKER'}
+          </button>
+          <button
             className={`btn-term ${snap.mode === 'shadow' ? 'active' : ''}`}
             onClick={() => postConfig({ mode: snap.mode === 'sim' ? 'shadow' : 'sim' })}
             style={{
