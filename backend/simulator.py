@@ -489,6 +489,8 @@ class QuantStackSimulator:
                 self._simulate_spot_tick(st, dt_seconds)
 
             poly_book = self.live_feeds.poly_books.get(st.config.market_id) if self.mode == "shadow" else None
+            if poly_book and poly_book.strike is not None:
+                st.strike = poly_book.strike
             tau_sec = max(1.0, poly_book.end_ts - now) if poly_book else st.tau_seconds
 
             val = student_t_valuation(
@@ -556,18 +558,32 @@ class QuantStackSimulator:
 
         # Ask curve for selected market ("WHERE A BUY LANDS · ASK CURVE")
         ask_curve = []
-        base_ask = sel.ask_up
-        for i in range(12):
-            cum_sh = (i + 1) * 45
-            lvl_px = round(min(0.98, base_ask + i * 0.006 + (i * i) * 0.0004), 3)
-            ask_curve.append(
-                {
-                    "shares": cum_sh,
-                    "ask": lvl_px,
-                    "fair": round(val.p_up, 3) if val else 0.5,
-                    "has_edge": (val.p_up - lvl_px) >= self.edge_threshold if val else False,
-                }
-            )
+        poly_book = self.live_feeds.poly_books.get(sel.config.market_id) if self.mode == "shadow" else None
+        if poly_book and poly_book.asks_up_levels:
+            cum_sh = 0.0
+            for lvl_px, lvl_sz in poly_book.asks_up_levels[:12]:
+                cum_sh += lvl_sz
+                ask_curve.append(
+                    {
+                        "shares": round(cum_sh, 1),
+                        "ask": round(lvl_px, 3),
+                        "fair": round(val.p_up, 3) if val else 0.5,
+                        "has_edge": (val.p_up - lvl_px) >= self.edge_threshold if val else False,
+                    }
+                )
+        else:
+            base_ask = sel.ask_up
+            for i in range(12):
+                cum_sh = (i + 1) * 45
+                lvl_px = round(min(0.98, base_ask + i * 0.006 + (i * i) * 0.0004), 3)
+                ask_curve.append(
+                    {
+                        "shares": cum_sh,
+                        "ask": lvl_px,
+                        "fair": round(val.p_up, 3) if val else 0.5,
+                        "has_edge": (val.p_up - lvl_px) >= self.edge_threshold if val else False,
+                    }
+                )
 
         # Inventory phase portrait across all markets
         phase_points = []
@@ -589,8 +605,10 @@ class QuantStackSimulator:
             "mode": self.mode,
             "feed_status": {
                 "binance_connected": self.live_feeds.binance_connected,
+                "spot_source": self.live_feeds.spot_source,
                 "binance_error": self.live_feeds.binance_error,
                 "poly_connected": self.live_feeds.poly_connected,
+                "poly_ws_connected": self.live_feeds.poly_ws_connected,
                 "poly_error": self.live_feeds.poly_error,
                 "poly_active_markets": list(self.live_feeds.poly_books.keys()),
             },

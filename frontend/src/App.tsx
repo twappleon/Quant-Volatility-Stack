@@ -368,10 +368,12 @@ export default function App() {
               {snap.mode === 'shadow' && (
                 <>
                   <span style={{ color: snap.feed_status.binance_connected ? '#10b981' : '#f59e0b' }}>
-                    BINANCE: {snap.feed_status.binance_connected ? 'CONNECTED' : snap.feed_status.binance_error || 'CONNECTING'}
+                    SPOT ({(snap.feed_status.spot_source || 'OFFLINE').toUpperCase()}):{' '}
+                    {snap.feed_status.binance_connected ? 'CONNECTED' : snap.feed_status.binance_error || 'CONNECTING'}
                   </span>
                   <span style={{ color: snap.feed_status.poly_connected ? '#10b981' : '#f59e0b' }}>
-                    POLY CLOB: {snap.feed_status.poly_connected ? `${snap.feed_status.poly_active_markets.length} MKTS` : snap.feed_status.poly_error || 'CONNECTING'}
+                    POLY CLOB{snap.feed_status.poly_ws_connected ? ' WS' : ''}:{' '}
+                    {snap.feed_status.poly_connected ? `${snap.feed_status.poly_active_markets.length} MKTS` : snap.feed_status.poly_error || 'CONNECTING'}
                   </span>
                 </>
               )}

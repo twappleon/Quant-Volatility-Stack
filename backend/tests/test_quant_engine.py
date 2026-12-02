@@ -13,7 +13,7 @@ from quant_engine import (
     student_t_valuation,
 )
 from simulator import QuantStackSimulator
-from live_feeds import LiveFeedManager
+from live_feeds import LiveBookSnapshot, LiveFeedManager
 
 
 def test_student_t_cdf_symmetry_and_known_values():
@@ -91,3 +91,32 @@ def test_live_feed_parsers():
     assert bid == 0.49
     assert ask == 0.51
     assert lvls[0] == (0.51, 50.0)
+
+
+def test_clob_ws_message_updates_book():
+    mgr = LiveFeedManager()
+    mgr._token_to_market["tok_up"] = ("BTC-15M", "UP")
+    mgr.poly_books["BTC-15M"] = LiveBookSnapshot(
+        market_id="BTC-15M",
+        question="BTC Up or Down - 15m",
+        strike=96000.0,
+        start_ts=1000.0,
+        end_ts=1900.0,
+        up_token_id="tok_up",
+        down_token_id="tok_dn",
+        ask_up=0.52,
+        bid_up=0.48,
+        ask_down=0.52,
+        bid_down=0.48,
+    )
+    mgr._apply_clob_ws_message(
+        {
+            "event_type": "book",
+            "asset_id": "tok_up",
+            "bids": [{"price": "0.55", "size": "100"}],
+            "asks": [{"price": "0.57", "size": "250"}],
+        }
+    )
+    assert mgr.poly_books["BTC-15M"].bid_up == 0.55
+    assert mgr.poly_books["BTC-15M"].ask_up == 0.57
+    assert mgr.poly_books["BTC-15M"].asks_up_levels[0] == (0.57, 250.0)

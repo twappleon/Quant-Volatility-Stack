@@ -95,8 +95,10 @@ export interface SnapshotPayload {
   mode: 'sim' | 'shadow';
   feed_status: {
     binance_connected: boolean;
+    spot_source: string;
     binance_error: string;
     poly_connected: boolean;
+    poly_ws_connected: boolean;
     poly_error: string;
     poly_active_markets: string[];
   };
