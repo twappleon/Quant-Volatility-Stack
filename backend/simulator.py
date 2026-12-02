@@ -425,6 +425,10 @@ class QuantStackSimulator:
                 payout=payout,
                 pnl=pnl,
             )
+            if self.live_executor.armed:
+                self.live_executor.daily_realized_pnl += pnl
+                self.live_executor.market_exposure_usd.pop(st.config.market_id, None)
+                self.live_executor.can_trade_live()  # triggers daily-loss Kill-Switch if breached
             self._persist_stats()
 
             utc_str = time.strftime("%M:%S", time.gmtime(now))
@@ -639,6 +643,11 @@ class QuantStackSimulator:
                 ret_5 = abs(math.log(p_now / p_old))
                 expected_5 = val.s_tau / math.sqrt(max(1.0, st.tau_seconds / 5.0))
                 if ret_5 > 2.2 * expected_5:
+                    if self.live_executor.armed and self.live_executor.open_orders:
+                        self.live_executor.cancel_all()
+                        self.decision_log.appendleft(
+                            DecisionLogEntry(ts_str=short_ts, tag="risk", message="ADVERSE GUARD: Cancelled live open orders on spot jump")
+                        )
                     return
 
         # 2. Inventory skew penalty
@@ -690,6 +699,30 @@ class QuantStackSimulator:
         shares = round(target_notional / px, 1)
         cost = shares * px
         st.last_order_ts = now
+
+        # If live executor is explicitly enabled & armed, submit real Polymarket CLOB order
+        if self.mode == "shadow" and self.live_executor.armed:
+            poly_book = self.live_feeds.poly_books.get(st.config.market_id)
+            if not poly_book:
+                return
+            token_id = poly_book.up_token_id if side == "UP" else poly_book.down_token_id
+            feed_age = max(0.0, now - min(self.live_feeds.binance_last_ts or now, poly_book.updated_at or now))
+            live_sh = round(min(shares, self.live_executor.limits.max_order_usd / px), 2)
+            live_res = self.live_executor.place_limit_order(
+                market_id=st.config.market_id,
+                token_id=token_id,
+                side=side,
+                price=px,
+                size=live_sh,
+                feed_age_sec=feed_age,
+            )
+            if not live_res.get("submitted"):
+                self.decision_log.appendleft(
+                    DecisionLogEntry(ts_str=short_ts, tag="risk", message=f"LIVE BLOCKED: {live_res.get('reason')}")
+                )
+                return
+            shares = live_sh
+            cost = shares * px
 
         if side == "UP":
             st.up_shares += shares
