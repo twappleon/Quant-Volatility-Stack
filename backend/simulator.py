@@ -84,6 +84,7 @@ class MarketState:
     down_shares: float = 0.0
     up_cost: float = 0.0
     down_cost: float = 0.0
+    last_order_ts: float = 0.0
     last_valuation: ValuationResult | None = None
     # Historical series for charts
     edge_history: deque[dict[str, float]] = field(default_factory=lambda: deque(maxlen=90))
@@ -142,8 +143,10 @@ class QuantStackSimulator:
         self.har_params = HARParams()
         self.nu: float = 4.5
         self.edge_threshold: float = 0.032  # 3.2 cents minimum edge
-        self.fee_rate: float = 0.015  # Effective fee/slippage factor
+        self.fee_rate: float = 0.0156  # Polymarket dynamic taker fee factor
         self.base_order_notional: float = 65.0
+        self.max_epoch_notional_per_side: float = 400.0
+        self.order_cooldown_sec: float = 3.0
         self.mode: str = "sim"  # "sim" | "shadow"
         self.live_feeds: LiveFeedManager = LiveFeedManager()
         self.running: bool = True
@@ -328,6 +331,9 @@ class QuantStackSimulator:
            execute a HEDGE / FLIP buy on the opposite side ("FLIP INSTEAD OF SELL").
         3. Otherwise, if directional edge >= edge_threshold, buy the underpriced side.
         """
+        if now - st.last_order_ts < self.order_cooldown_sec:
+            return
+
         fee_up = self.fee_rate * st.ask_up * (1.0 - st.ask_up)
         fee_dn = self.fee_rate * st.ask_down * (1.0 - st.ask_down)
 
@@ -375,11 +381,48 @@ class QuantStackSimulator:
             reason = f"har_t_edge +{edge*100:.1f}c"
 
         if action and side and px > 0.02:
-            # Position sizing scaled by edge confidence
-            size_mult = min(2.2, max(0.5, edge / self.edge_threshold))
-            notional = round(self.base_order_notional * size_mult * self.rng.uniform(0.75, 1.25), 2)
-            shares = round(notional / px, 1)
-            cost = shares * px
+            # Enforce per-epoch position cap per side
+            current_side_cost = st.up_cost if side == "UP" else st.down_cost
+            remaining_cap = self.max_epoch_notional_per_side - current_side_cost
+            if remaining_cap < 5.0:
+                return
+
+            size_mult = min(2.0, max(0.5, edge / self.edge_threshold))
+            target_notional = min(
+                remaining_cap,
+                round(self.base_order_notional * size_mult * self.rng.uniform(0.75, 1.25), 2),
+            )
+
+            # In Shadow Mode, walk real L2 book depth if available
+            poly_book = self.live_feeds.poly_books.get(st.config.market_id) if self.mode == "shadow" else None
+            if poly_book:
+                levels = poly_book.asks_up_levels if side == "UP" else poly_book.asks_down_levels
+                if levels:
+                    max_accept_px = max(0.02, fair - self.edge_threshold * 0.5)
+                    filled_sh = 0.0
+                    filled_cost = 0.0
+                    for lvl_px, lvl_sz in levels:
+                        if lvl_px > max_accept_px or filled_cost >= target_notional:
+                            break
+                        avail_notional = lvl_sz * lvl_px
+                        take_notional = min(target_notional - filled_cost, avail_notional)
+                        filled_sh += take_notional / lvl_px
+                        filled_cost += take_notional
+                    if filled_sh < 1.0:
+                        return
+                    shares = round(filled_sh, 1)
+                    cost = filled_cost
+                    px = round(cost / shares, 3)
+                    edge = fair - (px + self.fee_rate * px * (1.0 - px))
+                else:
+                    shares = round(target_notional / px, 1)
+                    cost = shares * px
+            else:
+                shares = round(target_notional / px, 1)
+                cost = shares * px
+
+            st.last_order_ts = now
+            notional = round(cost, 2)
 
             if side == "UP":
                 st.up_shares += shares
@@ -430,12 +473,26 @@ class QuantStackSimulator:
             return
         self.mode = mode
         if mode == "shadow":
+            # Reset session PnL & open epoch inventory so Shadow Mode tracks real performance cleanly
+            self.all_time_pnl = 0.0
+            self.total_wins = 0
+            self.total_losses = 0
+            self.flips_count = 0
+            self.trades.clear()
+            self.pnl_history.clear()
+            self.settlement_pnls.clear()
+            for m in self.markets.values():
+                m.up_shares = 0.0
+                m.down_shares = 0.0
+                m.up_cost = 0.0
+                m.down_cost = 0.0
+                m.last_order_ts = 0.0
             self.live_feeds.start()
             self.decision_log.appendleft(
                 DecisionLogEntry(
                     ts_str=time.strftime("%M:%S", time.gmtime()),
                     tag="model",
-                    message="Switched to SHADOW MODE (Live Binance Spot + Polymarket CLOB)",
+                    message="SHADOW MODE: Reset PnL to $0.00 | Streaming Binance + Polymarket 5m/15m",
                 )
             )
         else:

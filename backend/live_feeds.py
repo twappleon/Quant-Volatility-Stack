@@ -314,7 +314,7 @@ class LiveFeedManager:
         return best_bid, best_ask, parsed_asks[:12]
 
     @staticmethod
-    def _match_market_id(title: str) -> str | None:
+    def _match_market_id(title: str, horizon_tag: str | None = None) -> str | None:
         t = title.lower()
         sym = None
         if "bitcoin" in t or "btc" in t:
@@ -327,10 +327,10 @@ class LiveFeedManager:
             sym = "XRP"
         if not sym:
             return None
-        if "15m" in t or "15 min" in t or "15-minute" in t:
+        if horizon_tag == "15m" or "15m" in t or "15 min" in t or "15-minute" in t:
             if sym in ("BTC", "ETH", "SOL"):
                 return f"{sym}-15M"
-        if "5m" in t or "5 min" in t or "5-minute" in t:
+        if horizon_tag == "5m" or "5m" in t or "5 min" in t or "5-minute" in t:
             if sym in ("BTC", "XRP"):
                 return f"{sym}-5M"
         return None
@@ -340,24 +340,37 @@ class LiveFeedManager:
         async with httpx.AsyncClient() as client:
             while self._running:
                 try:
-                    resp = await client.get(
-                        POLY_GAMMA_EVENTS,
-                        params={"active": "true", "closed": "false", "limit": 100, "tag_slug": "crypto"},
-                        timeout=8.0,
+                    # Query both 5m and 15m tags directly from Polymarket Gamma API
+                    r_15m, r_5m = await asyncio.gather(
+                        client.get(
+                            POLY_GAMMA_EVENTS,
+                            params={"active": "true", "closed": "false", "limit": 40, "tag_slug": "15m"},
+                            timeout=8.0,
+                        ),
+                        client.get(
+                            POLY_GAMMA_EVENTS,
+                            params={"active": "true", "closed": "false", "limit": 40, "tag_slug": "5m"},
+                            timeout=8.0,
+                        ),
                     )
-                    if resp.status_code != 200:
-                        raise RuntimeError(f"Gamma HTTP {resp.status_code}")
+                    if r_15m.status_code != 200 and r_5m.status_code != 200:
+                        raise RuntimeError(f"Gamma HTTP {r_15m.status_code}/{r_5m.status_code}")
 
-                    events = resp.json()
+                    tagged_events: list[tuple[dict[str, Any], str]] = []
+                    if r_15m.status_code == 200:
+                        tagged_events.extend((ev, "15m") for ev in r_15m.json())
+                    if r_5m.status_code == 200:
+                        tagged_events.extend((ev, "5m") for ev in r_5m.json())
+
                     found_any = False
                     now = time.time()
                     new_token_map: dict[str, tuple[str, str]] = {}
 
-                    for ev in events:
+                    for ev, h_tag in tagged_events:
                         title = ev.get("title") or ""
                         if "up or down" not in title.lower():
                             continue
-                        mkt_id = self._match_market_id(title)
+                        mkt_id = self._match_market_id(title, horizon_tag=h_tag)
                         if not mkt_id:
                             continue
                         markets = ev.get("markets") or []

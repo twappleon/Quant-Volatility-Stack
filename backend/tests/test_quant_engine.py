@@ -76,6 +76,8 @@ def test_simulator_step_and_snapshot():
 
 def test_live_feed_parsers():
     assert LiveFeedManager._match_market_id("Bitcoin Up or Down - 15m") == "BTC-15M"
+    assert LiveFeedManager._match_market_id("Bitcoin Up or Down - December 19, 11:35AM-11:40AM ET", "5m") == "BTC-5M"
+    assert LiveFeedManager._match_market_id("Solana Up or Down - August 5, 10:45AM-11:00AM ET", "15m") == "SOL-15M"
     assert LiveFeedManager._match_market_id("Ethereum Up or Down - 15 min") == "ETH-15M"
     assert LiveFeedManager._match_market_id("Solana Up or Down - 15-minute") == "SOL-15M"
     assert LiveFeedManager._match_market_id("BTC Up or Down - 5m") == "BTC-5M"
