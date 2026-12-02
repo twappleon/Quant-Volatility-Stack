@@ -94,6 +94,15 @@ export interface PhasePoint {
 export interface SnapshotPayload {
   mode: 'sim' | 'shadow';
   execution_mode: 'maker' | 'taker';
+  live_guard?: {
+    env_enabled: boolean;
+    armed: boolean;
+    client_ready: boolean;
+    kill_switch_triggered: boolean;
+    kill_reason: string;
+    daily_realized_pnl: number;
+    open_orders_count: number;
+  };
   feed_status: {
     binance_connected: boolean;
     spot_source: string;

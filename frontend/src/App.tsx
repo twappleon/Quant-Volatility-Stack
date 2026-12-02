@@ -249,6 +249,25 @@ export default function App() {
             <Sliders size={11} />
             PARAMS
           </button>
+          <button
+            className="btn-term"
+            onClick={() => fetch('/api/live/kill', { method: 'POST' })}
+            style={{
+              borderColor: snap.live_guard?.kill_switch_triggered ? '#f43f5e' : '#3a2229',
+              color: snap.live_guard?.armed ? '#10b981' : snap.live_guard?.kill_switch_triggered ? '#f43f5e' : '#8ba3bf',
+            }}
+            title={
+              snap.live_guard?.env_enabled
+                ? 'Emergency Kill-Switch: Cancel all open orders & disarm live execution'
+                : 'Live execution locked (LIVE_TRADING_ENABLED=false in .env). Click to trigger emergency stop.'
+            }
+          >
+            {snap.live_guard?.kill_switch_triggered
+              ? 'KILLED'
+              : snap.live_guard?.armed
+              ? 'LIVE ARMED · KILL'
+              : 'LIVE LOCKED'}
+          </button>
           <span className="live-badge" style={{ marginLeft: 4 }}>
             <span className="live-dot" style={{ background: wsStatus === 'live' ? '#10b981' : '#f59e0b' }} />
             {wsStatus.toUpperCase()}

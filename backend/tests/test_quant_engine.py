@@ -14,6 +14,7 @@ from quant_engine import (
 )
 from simulator import QuantStackSimulator
 from live_feeds import LiveBookSnapshot, LiveFeedManager
+from live_executor import LiveExecutor
 from storage import QuantStorage
 
 
@@ -149,3 +150,20 @@ def test_clob_ws_message_updates_book():
     assert mgr.poly_books["BTC-15M"].bid_up == 0.55
     assert mgr.poly_books["BTC-15M"].ask_up == 0.57
     assert mgr.poly_books["BTC-15M"].asks_up_levels[0] == (0.57, 250.0)
+
+
+def test_live_executor_safety_lock_and_kill_switch(tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text("LIVE_TRADING_ENABLED=false\nRISK_MAX_ORDER_USD=5.0\n", encoding="utf-8")
+    ex = LiveExecutor(env_path=env_file)
+    ok, msg = ex.arm(True)
+    assert not ok
+    assert "LIVE_TRADING_ENABLED" in msg
+
+    res = ex.place_limit_order("BTC-15M", "tok_up", "UP", 0.5, 4.0)
+    assert res["submitted"] is False
+    assert res["status"] == "BLOCKED"
+
+    k = ex.trigger_kill_switch("test stop")
+    assert k["kill_switch_triggered"] is True
+    assert ex.armed is False

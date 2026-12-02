@@ -24,6 +24,7 @@ from quant_engine import (
     student_t_valuation,
 )
 from live_feeds import LiveFeedManager
+from live_executor import LiveExecutor
 from storage import QuantStorage
 
 
@@ -160,6 +161,7 @@ class QuantStackSimulator:
         self.execution_mode: str = "maker"  # "maker" | "taker"
         self._shadow_calibrated: bool = False
         self.live_feeds: LiveFeedManager = LiveFeedManager()
+        self.live_executor: LiveExecutor = LiveExecutor()
         self.running: bool = True
         self.tick_count: int = 0
         self.trade_seq: int = 1
@@ -964,6 +966,7 @@ class QuantStackSimulator:
         return {
             "mode": self.mode,
             "execution_mode": self.execution_mode,
+            "live_guard": self.live_executor.get_status(),
             "feed_status": {
                 "binance_connected": self.live_feeds.binance_connected,
                 "spot_source": self.live_feeds.spot_source,

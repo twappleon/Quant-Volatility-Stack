@@ -123,6 +123,28 @@ def reset_mode() -> dict[str, Any]:
     return sim.get_snapshot()
 
 
+class LiveArmRequest(BaseModel):
+    armed: bool
+
+
+@app.get("/api/live/status")
+def live_status() -> dict[str, Any]:
+    return sim.live_executor.get_status()
+
+
+@app.post("/api/live/arm")
+def live_arm(req: LiveArmRequest) -> dict[str, Any]:
+    ok, msg = sim.live_executor.arm(req.armed)
+    return {"ok": ok, "message": msg, "status": sim.live_executor.get_status()}
+
+
+@app.post("/api/live/kill")
+def live_kill() -> dict[str, Any]:
+    res = sim.live_executor.trigger_kill_switch("Manual emergency kill-switch via API")
+    sim.running = False
+    return {"result": res, "status": sim.live_executor.get_status()}
+
+
 @app.post("/api/calibrate")
 def calibrate_har() -> dict[str, Any]:
     """Run Ridge-OLS calibration on the selected market's recent price history."""
