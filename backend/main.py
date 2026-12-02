@@ -106,6 +106,20 @@ async def update_config(cfg: ConfigUpdate) -> dict[str, Any]:
         sim.selected_market_id = cfg.selected_market
     if cfg.running is not None:
         sim.running = cfg.running
+    sim._persist_stats()
+    return sim.get_snapshot()
+
+
+@app.get("/api/settlements")
+def get_settlements(mode: str | None = None, limit: int = 100) -> dict[str, Any]:
+    target_mode = mode or sim.mode
+    rows = sim.storage.get_settlements(target_mode, limit=min(500, max(1, limit)))
+    return {"mode": target_mode, "count": len(rows), "settlements": rows}
+
+
+@app.post("/api/reset")
+def reset_mode() -> dict[str, Any]:
+    sim.reset_current_mode()
     return sim.get_snapshot()
 
 

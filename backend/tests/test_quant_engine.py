@@ -14,6 +14,7 @@ from quant_engine import (
 )
 from simulator import QuantStackSimulator
 from live_feeds import LiveBookSnapshot, LiveFeedManager
+from storage import QuantStorage
 
 
 def test_student_t_cdf_symmetry_and_known_values():
@@ -63,8 +64,9 @@ def test_ols_calibration():
     assert abs(fitted.beta_1 - 0.5) < 0.05
 
 
-def test_simulator_step_and_snapshot():
-    sim = QuantStackSimulator(seed=7)
+def test_simulator_step_and_snapshot(tmp_path):
+    store = QuantStorage(tmp_path / "test.db")
+    sim = QuantStackSimulator(seed=7, storage=store)
     for _ in range(10):
         sim.step(dt_seconds=1.0)
     snap = sim.get_snapshot()
@@ -72,6 +74,31 @@ def test_simulator_step_and_snapshot():
     assert "kpis" in snap
     assert len(snap["ask_curve"]) == 12
     assert len(snap["phase_portrait"]) == 5
+
+
+def test_sqlite_persistence_roundtrip(tmp_path):
+    db_file = tmp_path / "persist.db"
+    store = QuantStorage(db_file)
+    store.set_kv("stats:shadow", {"all_time_pnl": 123.45, "total_wins": 4, "total_losses": 1, "flips_count": 9})
+    store.record_settlement(
+        ts=1000.0,
+        mode="shadow",
+        execution_mode="maker",
+        market_id="BTC-15M",
+        contract_num=48240,
+        outcome="UP",
+        up_shares=50.0,
+        down_shares=30.0,
+        total_cost=40.0,
+        payout=50.0,
+        pnl=10.0,
+    )
+    sim2 = QuantStackSimulator(seed=7, storage=QuantStorage(db_file))
+    sim2._load_mode_state("shadow")
+    assert sim2.all_time_pnl == 123.45
+    assert sim2.total_wins == 4
+    assert len(sim2.settlement_pnls) == 1
+    assert sim2.settlement_pnls[0] == 10.0
 
 
 def test_live_feed_parsers():

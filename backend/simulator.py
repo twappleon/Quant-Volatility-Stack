@@ -24,6 +24,7 @@ from quant_engine import (
     student_t_valuation,
 )
 from live_feeds import LiveFeedManager
+from storage import QuantStorage
 
 
 @dataclass
@@ -145,8 +146,9 @@ class MarketState:
 
 
 class QuantStackSimulator:
-    def __init__(self, seed: int = 42) -> None:
+    def __init__(self, seed: int = 42, storage: QuantStorage | None = None) -> None:
         self.rng = random.Random(seed)
+        self.storage = storage or QuantStorage()
         self.har_params = HARParams()
         self.nu: float = 4.5
         self.edge_threshold: float = 0.032  # 3.2 cents minimum edge
@@ -190,6 +192,98 @@ class QuantStackSimulator:
         self.hold_durations: deque[float] = deque([195.0, 210.0, 178.0, 224.0, 198.0], maxlen=100)
         self.fill_grid: list[list[int]] = [[0] * 18 for _ in range(6)]
         self._seed_initial_history()
+        self._load_mode_state(self.mode)
+
+    def _persist_stats(self) -> None:
+        self.storage.set_kv(
+            f"stats:{self.mode}",
+            {
+                "all_time_pnl": self.all_time_pnl,
+                "total_wins": self.total_wins,
+                "total_losses": self.total_losses,
+                "flips_count": self.flips_count,
+            },
+        )
+        self.storage.set_kv("har_params", self.har_params.to_dict())
+
+    def _load_mode_state(self, mode: str) -> None:
+        saved_har = self.storage.get_kv("har_params")
+        if saved_har:
+            self.har_params = HARParams(**saved_har)
+
+        stats = self.storage.get_kv(f"stats:{mode}")
+        if stats:
+            self.all_time_pnl = float(stats.get("all_time_pnl", 0.0))
+            self.total_wins = int(stats.get("total_wins", 0))
+            self.total_losses = int(stats.get("total_losses", 0))
+            self.flips_count = int(stats.get("flips_count", 0))
+        elif mode == "shadow":
+            self.all_time_pnl = 0.0
+            self.total_wins = 0
+            self.total_losses = 0
+            self.flips_count = 0
+
+        st_rows = self.storage.get_settlements(mode, limit=150)
+        if st_rows:
+            self.settlement_pnls = deque([float(r["pnl"]) for r in st_rows], maxlen=150)
+            running = 0.0
+            curve = []
+            for r in st_rows:
+                running += float(r["pnl"])
+                curve.append(running)
+            self.pnl_history = deque(curve[-200:], maxlen=200)
+        elif mode == "shadow":
+            self.settlement_pnls.clear()
+            self.pnl_history.clear()
+
+        tr_rows = self.storage.get_trades(mode, limit=25)
+        if tr_rows:
+            self.trades = deque(
+                [
+                    TradeEvent(
+                        id=int(r["id"]),
+                        ts=float(r["ts"]),
+                        utc_str=str(r["utc_str"]),
+                        market_id=str(r["market_id"]),
+                        contract_num=int(r["contract_num"]),
+                        action=str(r["action"]),
+                        side=str(r["side"]),
+                        price=float(r["price"]),
+                        shares=float(r["shares"]),
+                        notional=float(r["notional"]),
+                        fair_p=float(r["fair_p"]),
+                        edge=float(r["edge"]),
+                        reason=str(r["reason"]),
+                    )
+                    for r in tr_rows
+                ],
+                maxlen=60,
+            )
+        elif mode == "shadow":
+            self.trades.clear()
+
+    def reset_current_mode(self) -> None:
+        self.storage.clear_mode(self.mode)
+        self.all_time_pnl = 0.0
+        self.total_wins = 0
+        self.total_losses = 0
+        self.flips_count = 0
+        self.trades.clear()
+        self.pnl_history.clear()
+        self.settlement_pnls.clear()
+        for m in self.markets.values():
+            m.up_shares = 0.0
+            m.down_shares = 0.0
+            m.up_cost = 0.0
+            m.down_cost = 0.0
+            m.last_order_ts = 0.0
+        self.decision_log.appendleft(
+            DecisionLogEntry(
+                ts_str=time.strftime("%M:%S", time.gmtime()),
+                tag="model",
+                message=f"Reset {self.mode.upper()} persisted PnL & history to $0.00",
+            )
+        )
 
     def _warm_up_market(self, st: MarketState) -> None:
         """Generate 900 1-second historical ticks so RV_1, RV_5, RV_15 are immediately valid."""
@@ -230,8 +324,10 @@ class QuantStackSimulator:
 
     def _seed_initial_history(self) -> None:
         """Run 35 warmup simulation ticks so charts and logs have immediate depth."""
+        self._in_warmup = True
         for _ in range(35):
             self.step(dt_seconds=1.0, log_warmup=True)
+        self._in_warmup = False
 
     def _simulate_spot_tick(self, st: MarketState, dt_seconds: float) -> None:
         """Advance underlying spot price with stochastic vol + jump diffusion."""
@@ -313,6 +409,21 @@ class QuantStackSimulator:
             else:
                 self.total_losses += 1
                 st.losses += 1
+
+            self.storage.record_settlement(
+                ts=now,
+                mode=self.mode,
+                execution_mode=self.execution_mode,
+                market_id=st.config.market_id,
+                contract_num=st.contract_num,
+                outcome="UP" if up_won else "DOWN",
+                up_shares=st.up_shares,
+                down_shares=st.down_shares,
+                total_cost=total_cost,
+                payout=payout,
+                pnl=pnl,
+            )
+            self._persist_stats()
 
             utc_str = time.strftime("%M:%S", time.gmtime(now))
             self.decision_log.appendleft(
@@ -475,6 +586,24 @@ class QuantStackSimulator:
             )
             self.trade_seq += 1
             self.trades.appendleft(ev)
+            if not self._in_warmup:
+                self.storage.record_trade(
+                    ts=ev.ts,
+                    utc_str=ev.utc_str,
+                    mode=self.mode,
+                    execution_mode=self.execution_mode,
+                    market_id=ev.market_id,
+                    contract_num=ev.contract_num,
+                    action=ev.action,
+                    side=ev.side,
+                    price=ev.price,
+                    shares=ev.shares,
+                    notional=ev.notional,
+                    fair_p=ev.fair_p,
+                    edge=ev.edge,
+                    reason=ev.reason,
+                )
+                self._persist_stats()
 
             # Update fill arrival heatmap
             row_idx = min(5, list(self.markets.keys()).index(st.config.market_id))
@@ -587,6 +716,24 @@ class QuantStackSimulator:
         )
         self.trade_seq += 1
         self.trades.appendleft(ev)
+        if not self._in_warmup:
+            self.storage.record_trade(
+                ts=ev.ts,
+                utc_str=ev.utc_str,
+                mode=self.mode,
+                execution_mode=self.execution_mode,
+                market_id=ev.market_id,
+                contract_num=ev.contract_num,
+                action=ev.action,
+                side=ev.side,
+                price=ev.price,
+                shares=ev.shares,
+                notional=ev.notional,
+                fair_p=ev.fair_p,
+                edge=ev.edge,
+                reason=ev.reason,
+            )
+            self._persist_stats()
 
         row_idx = min(5, list(self.markets.keys()).index(st.config.market_id))
         for r in range(6):
@@ -608,31 +755,25 @@ class QuantStackSimulator:
             return
         self.mode = mode
         if mode == "shadow":
-            # Reset session PnL & open epoch inventory so Shadow Mode tracks real performance cleanly
-            self.all_time_pnl = 0.0
-            self.total_wins = 0
-            self.total_losses = 0
-            self.flips_count = 0
             self._shadow_calibrated = False
-            self.trades.clear()
-            self.pnl_history.clear()
-            self.settlement_pnls.clear()
             for m in self.markets.values():
                 m.up_shares = 0.0
                 m.down_shares = 0.0
                 m.up_cost = 0.0
                 m.down_cost = 0.0
                 m.last_order_ts = 0.0
+            self._load_mode_state("shadow")
             self.live_feeds.start()
             self.decision_log.appendleft(
                 DecisionLogEntry(
                     ts_str=time.strftime("%M:%S", time.gmtime()),
                     tag="model",
-                    message="SHADOW MODE: Reset PnL to $0.00 | Streaming Binance + Polymarket 5m/15m",
+                    message=f"SHADOW MODE: Loaded SQLite PnL ${self.all_time_pnl:+.2f} | Streaming Binance + Polymarket",
                 )
             )
         else:
             self.live_feeds.stop()
+            self._load_mode_state("sim")
             self.decision_log.appendleft(
                 DecisionLogEntry(
                     ts_str=time.strftime("%M:%S", time.gmtime()),
