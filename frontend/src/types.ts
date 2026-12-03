@@ -126,6 +126,7 @@ export interface SnapshotPayload {
     nu: number;
     edge_threshold_cents: number;
     base_order_notional: number;
+    max_epoch_notional_per_side?: number;
     fee_rate: number;
   };
   kpis: {

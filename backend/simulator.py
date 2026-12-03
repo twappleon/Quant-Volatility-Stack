@@ -154,8 +154,8 @@ class QuantStackSimulator:
         self.nu: float = 4.5
         self.edge_threshold: float = 0.032  # 3.2 cents minimum edge
         self.fee_rate: float = 0.0156  # Polymarket dynamic taker fee factor
-        self.base_order_notional: float = 65.0
-        self.max_epoch_notional_per_side: float = 400.0
+        self.base_order_notional: float = 5.0
+        self.max_epoch_notional_per_side: float = 25.0
         self.order_cooldown_sec: float = 3.0
         self.mode: str = "sim"  # "sim" | "shadow"
         self.execution_mode: str = "maker"  # "maker" | "taker"
@@ -1059,6 +1059,7 @@ class QuantStackSimulator:
                 "nu": self.nu,
                 "edge_threshold_cents": round(self.edge_threshold * 100, 2),
                 "base_order_notional": self.base_order_notional,
+                "max_epoch_notional_per_side": self.max_epoch_notional_per_side,
                 "fee_rate": self.fee_rate,
             },
             "kpis": {

@@ -64,6 +64,7 @@ class ConfigUpdate(BaseModel):
     nu: float | None = None
     edge_threshold_cents: float | None = None
     base_order_notional: float | None = None
+    max_epoch_notional_per_side: float | None = None
     beta_0: float | None = None
     beta_1: float | None = None
     beta_5: float | None = None
@@ -93,7 +94,9 @@ async def update_config(cfg: ConfigUpdate) -> dict[str, Any]:
     if cfg.edge_threshold_cents is not None:
         sim.edge_threshold = max(0.5, min(25.0, cfg.edge_threshold_cents)) / 100.0
     if cfg.base_order_notional is not None:
-        sim.base_order_notional = max(10.0, min(1000.0, cfg.base_order_notional))
+        sim.base_order_notional = max(5.0, min(1000.0, cfg.base_order_notional))
+    if cfg.max_epoch_notional_per_side is not None:
+        sim.max_epoch_notional_per_side = max(10.0, min(2000.0, cfg.max_epoch_notional_per_side))
     if cfg.beta_0 is not None:
         sim.har_params.beta_0 = cfg.beta_0
     if cfg.beta_1 is not None:

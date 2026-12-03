@@ -20,7 +20,8 @@ export default function App() {
   // Local editable params
   const [nu, setNu] = useState(4.5);
   const [edgeThresh, setEdgeThresh] = useState(3.2);
-  const [orderSize, setOrderSize] = useState(65);
+  const [orderSize, setOrderSize] = useState(5);
+  const [maxSideCap, setMaxSideCap] = useState(25);
   const [beta1, setBeta1] = useState(0.42);
   const [beta5, setBeta5] = useState(0.34);
   const [beta15, setBeta15] = useState(0.21);
@@ -29,6 +30,7 @@ export default function App() {
     setNu(data.model_config.nu);
     setEdgeThresh(data.model_config.edge_threshold_cents);
     setOrderSize(data.model_config.base_order_notional);
+    setMaxSideCap(data.model_config.max_epoch_notional_per_side ?? 25);
     setBeta1(data.har_params.beta_1);
     setBeta5(data.har_params.beta_5);
     setBeta15(data.har_params.beta_15);
@@ -319,10 +321,22 @@ export default function App() {
             <input
               type="number"
               step="5"
-              min="10"
+              min="5"
               max="500"
               value={orderSize}
               onChange={(e) => setOrderSize(Number(e.target.value))}
+              className="input-term"
+            />
+          </label>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <span style={{ color: '#8ba3bf' }}>Max/Side ($):</span>
+            <input
+              type="number"
+              step="5"
+              min="10"
+              max="2000"
+              value={maxSideCap}
+              onChange={(e) => setMaxSideCap(Number(e.target.value))}
               className="input-term"
             />
           </label>
@@ -363,6 +377,7 @@ export default function App() {
                 nu,
                 edge_threshold_cents: edgeThresh,
                 base_order_notional: orderSize,
+                max_epoch_notional_per_side: maxSideCap,
                 beta_1: beta1,
                 beta_5: beta5,
                 beta_15: beta15,
