@@ -14,7 +14,7 @@ from quant_engine import (
 )
 from simulator import QuantStackSimulator
 from live_feeds import LiveBookSnapshot, LiveFeedManager
-from live_executor import LiveExecutor, OpenOrder
+from live_executor import LiveExecutor, OpenOrder, encode_redeem_calldata
 from storage import QuantStorage
 
 
@@ -187,3 +187,7 @@ def test_live_executor_min_shares_and_fill_sync(tmp_path):
     assert len(fills) == 1
     assert fills[0]["delta_shares"] == 6.5
     assert "ord-1" not in ex.open_orders
+
+    calldata = encode_redeem_calldata("0x" + "ab" * 32)
+    assert calldata.startswith("0x")
+    assert len(calldata) > 100

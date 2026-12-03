@@ -12,6 +12,29 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import httpx
+
+
+CTF_EXCHANGE_CONTRACT = "0x4D97DCd97eC945f40cF65F87097ACe5EA0476045"
+USDCE_POLYGON = "0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174"
+
+
+def encode_redeem_calldata(condition_id: str) -> str:
+    """Encode Polygon CTF redeemPositions(collateral, parentCollectionId, conditionId, [1, 2])."""
+    from eth_abi import encode  # type: ignore
+    from eth_utils import function_signature_to_4byte_selector  # type: ignore
+
+    selector = function_signature_to_4byte_selector(
+        "redeemPositions(address,bytes32,bytes32,uint256[])"
+    )
+    cid_hex = condition_id.removeprefix("0x").zfill(64)
+    cid_bytes = bytes.fromhex(cid_hex)
+    args = encode(
+        ["address", "bytes32", "bytes32", "uint256[]"],
+        [USDCE_POLYGON, b"\x00" * 32, cid_bytes, [1, 2]],
+    )
+    return "0x" + (selector + args).hex()
+
 
 def _load_dotenv(env_path: Path) -> None:
     if not env_path.exists():
@@ -60,6 +83,11 @@ class LiveExecutor:
         self.daily_realized_pnl: float = 0.0
         self.open_orders: dict[str, OpenOrder] = {}
         self.market_exposure_usd: dict[str, float] = {}
+        self.auto_redeem_enabled: bool = os.getenv("AUTO_REDEEM_ENABLED", "true").lower() == "true"
+        self.rpc_url: str = os.getenv("POLYGON_RPC_URL", "https://polygon-rpc.com")
+        self.signature_type: int = int(os.getenv("POLY_SIGNATURE_TYPE", "0"))
+        self.pending_redeems: dict[str, tuple[float, int]] = {}  # condition_id -> (ready_at, attempts)
+        self.redeemed_txs: list[dict[str, str]] = []
         self._client: Any = None
         self._client_error: str = ""
 
@@ -225,6 +253,76 @@ class LiveExecutor:
         for oid in done_ids:
             self.open_orders.pop(oid, None)
         return fills
+
+    def queue_redeem(self, condition_id: str, delay_sec: float = 60.0) -> None:
+        if not condition_id or not self.auto_redeem_enabled:
+            return
+        if condition_id not in self.pending_redeems:
+            self.pending_redeems[condition_id] = (time.time() + delay_sec, 0)
+
+    def redeem_condition(self, condition_id: str) -> dict[str, Any]:
+        """Broadcast Polygon CTF redeemPositions tx for EOA wallets (SIGNATURE_TYPE=0)."""
+        if not self.env_enabled:
+            return {"redeemed": False, "reason": "LIVE_TRADING_ENABLED is false"}
+        if self.signature_type != 0:
+            return {"redeemed": False, "reason": "Auto-redeem requires EOA wallet (POLY_SIGNATURE_TYPE=0)"}
+        pk = os.getenv("POLY_PRIVATE_KEY", "")
+        if not pk:
+            return {"redeemed": False, "reason": "Missing POLY_PRIVATE_KEY"}
+
+        try:
+            from eth_account import Account  # type: ignore
+
+            acct = Account.from_key(pk)
+            calldata = encode_redeem_calldata(condition_id)
+            with httpx.Client(timeout=10.0) as client:
+                nonce_r = client.post(
+                    self.rpc_url,
+                    json={"jsonrpc": "2.0", "id": 1, "method": "eth_getTransactionCount", "params": [acct.address, "pending"]},
+                ).json()
+                gas_r = client.post(
+                    self.rpc_url,
+                    json={"jsonrpc": "2.0", "id": 2, "method": "eth_gasPrice", "params": []},
+                ).json()
+                nonce = int(nonce_r["result"], 16)
+                gas_price = int(int(gas_r["result"], 16) * 1.15)
+
+                tx = {
+                    "to": CTF_EXCHANGE_CONTRACT,
+                    "data": calldata,
+                    "value": 0,
+                    "gas": 220000,
+                    "gasPrice": gas_price,
+                    "nonce": nonce,
+                    "chainId": 137,
+                }
+                signed = acct.sign_transaction(tx)
+                raw_hex = "0x" + signed.raw_transaction.hex()
+                send_r = client.post(
+                    self.rpc_url,
+                    json={"jsonrpc": "2.0", "id": 3, "method": "eth_sendRawTransaction", "params": [raw_hex]},
+                ).json()
+                if "error" in send_r:
+                    return {"redeemed": False, "reason": str(send_r["error"])[:100]}
+                tx_hash = str(send_r["result"])
+                self.redeemed_txs.append({"condition_id": condition_id, "tx_hash": tx_hash})
+                return {"redeemed": True, "tx_hash": tx_hash}
+        except Exception as exc:
+            return {"redeemed": False, "reason": str(exc)[:100]}
+
+    def process_pending_redeems(self) -> list[dict[str, Any]]:
+        now = time.time()
+        results: list[dict[str, Any]] = []
+        for cid, (ready_at, attempts) in list(self.pending_redeems.items()):
+            if now < ready_at:
+                continue
+            res = self.redeem_condition(cid)
+            results.append({"condition_id": cid, **res})
+            if res.get("redeemed") or attempts >= 2 or not self.env_enabled or self.signature_type != 0:
+                self.pending_redeems.pop(cid, None)
+            else:
+                self.pending_redeems[cid] = (now + 60.0, attempts + 1)
+        return results
 
     def cancel_all(self) -> dict[str, Any]:
         cancelled = len(self.open_orders)

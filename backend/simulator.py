@@ -429,6 +429,9 @@ class QuantStackSimulator:
                 self.live_executor.daily_realized_pnl += pnl
                 self.live_executor.market_exposure_usd.pop(st.config.market_id, None)
                 self.live_executor.can_trade_live()  # triggers daily-loss Kill-Switch if breached
+                poly_b = self.live_feeds.poly_books.get(st.config.market_id)
+                if poly_b and poly_b.condition_id and payout > 0:
+                    self.live_executor.queue_redeem(poly_b.condition_id, delay_sec=60.0)
             self._persist_stats()
 
             utc_str = time.strftime("%M:%S", time.gmtime(now))
@@ -888,6 +891,18 @@ class QuantStackSimulator:
                         tag="fill",
                         message=f"LIVE CLOB FILL {fill['side']} {st_m.config.label} @ {fill['price']:.2f} | +{d_sh:.1f}sh",
                     )
+                )
+
+        # Process pending on-chain CTF auto-redeems every 15s
+        if self.mode == "shadow" and self.live_executor.armed and self.tick_count % 15 == 0:
+            for r_res in self.live_executor.process_pending_redeems():
+                msg = (
+                    f"AUTO-REDEEM OK tx={r_res['tx_hash'][:12]}..."
+                    if r_res.get("redeemed")
+                    else f"AUTO-REDEEM SKIP: {r_res.get('reason')}"
+                )
+                self.decision_log.appendleft(
+                    DecisionLogEntry(ts_str=time.strftime("%M:%S", time.gmtime(now)), tag="payout", message=msg)
                 )
 
         for st in self.markets.values():

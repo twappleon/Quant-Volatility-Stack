@@ -60,6 +60,7 @@ class LiveBookSnapshot:
     bid_up: float
     ask_down: float
     bid_down: float
+    condition_id: str = ""
     asks_up_levels: list[tuple[float, float]] = field(default_factory=list)
     asks_down_levels: list[tuple[float, float]] = field(default_factory=list)
     updated_at: float = 0.0
@@ -436,6 +437,7 @@ class LiveFeedManager:
                                     bid_up=b_up,
                                     ask_down=a_dn,
                                     bid_down=b_dn,
+                                    condition_id=str(mkt.get("conditionId") or ""),
                                     asks_up_levels=lvls_up,
                                     asks_down_levels=lvls_dn,
                                     updated_at=now,
