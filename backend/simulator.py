@@ -720,7 +720,11 @@ class QuantStackSimulator:
             if not poly_book:
                 return
             token_id = poly_book.up_token_id if side == "UP" else poly_book.down_token_id
-            feed_age = max(0.0, now - min(self.live_feeds.binance_last_ts or now, poly_book.updated_at or now))
+            # Use Binance 1s spot freshness; allow 10s extra grace when in REST polling mode
+            raw_age = max(0.0, now - (self.live_feeds.binance_last_ts or now))
+            feed_age = max(0.0, raw_age - 10.0) if self.live_feeds.spot_source in ("binance_rest", "offline") else raw_age
+            if not self.live_feeds.poly_connected:
+                feed_age = max(feed_age, 99.0)
             live_sh = round(min(shares, self.live_executor.limits.max_order_usd / px), 2)
             if live_sh < 5.0:
                 return

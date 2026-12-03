@@ -36,7 +36,7 @@ def encode_redeem_calldata(condition_id: str) -> str:
     return "0x" + (selector + args).hex()
 
 
-def _load_dotenv(env_path: Path) -> None:
+def _load_dotenv(env_path: Path, override: bool = False) -> None:
     if not env_path.exists():
         return
     for line in env_path.read_text(encoding="utf-8").splitlines():
@@ -44,7 +44,10 @@ def _load_dotenv(env_path: Path) -> None:
         if not line or line.startswith("#") or "=" not in line:
             continue
         k, v = line.split("=", 1)
-        os.environ.setdefault(k.strip(), v.strip())
+        if override:
+            os.environ[k.strip()] = v.strip()
+        else:
+            os.environ.setdefault(k.strip(), v.strip())
 
 
 @dataclass
@@ -69,7 +72,7 @@ class OpenOrder:
 
 class LiveExecutor:
     def __init__(self, env_path: Path | None = None) -> None:
-        _load_dotenv(env_path or (Path(__file__).resolve().parent / ".env"))
+        _load_dotenv(env_path or (Path(__file__).resolve().parent / ".env"), override=env_path is not None)
         self.env_enabled: bool = os.getenv("LIVE_TRADING_ENABLED", "false").lower() == "true"
         self.limits = RiskLimits(
             max_order_usd=float(os.getenv("RISK_MAX_ORDER_USD", "5.0")),
@@ -100,8 +103,8 @@ class LiveExecutor:
             self._client_error = "Missing POLY_PRIVATE_KEY in .env"
             return
         try:
-            from py_clob_client.client import ClobClient  # type: ignore
-            from py_clob_client.clob_types import ApiCreds  # type: ignore
+            from py_clob_client_v2.client import ClobClient  # type: ignore
+            from py_clob_client_v2.clob_types import ApiCreds  # type: ignore
 
             creds = ApiCreds(
                 api_key=os.getenv("POLY_API_KEY", ""),
@@ -110,15 +113,15 @@ class LiveExecutor:
             )
             self._client = ClobClient(
                 host="https://clob.polymarket.com",
-                key=pk,
                 chain_id=137,
+                key=pk,
                 creds=creds,
                 signature_type=int(os.getenv("POLY_SIGNATURE_TYPE", "0")),
                 funder=os.getenv("POLY_FUNDER_ADDRESS") or None,
             )
             self._client_error = ""
         except ImportError:
-            self._client_error = "py-clob-client not installed (pip install py-clob-client)"
+            self._client_error = "py-clob-client-v2 not installed (pip install py-clob-client-v2)"
         except Exception as exc:
             self._client_error = str(exc)[:100]
 
@@ -188,7 +191,7 @@ class LiveExecutor:
             return {"submitted": False, "status": "BLOCKED", "reason": reason}
 
         try:
-            from py_clob_client.clob_types import OrderArgs, OrderType  # type: ignore
+            from py_clob_client_v2.clob_types import OrderArgs, OrderType  # type: ignore
 
             order_args = OrderArgs(
                 price=round(price, 2),
@@ -197,7 +200,7 @@ class LiveExecutor:
                 token_id=token_id,
             )
             signed = self._client.create_order(order_args)
-            resp = self._client.post_order(signed, OrderType.GTC)
+            resp = self._client.post_order(signed, OrderType.GTC, post_only=True)
             oid = str(resp.get("orderID") or resp.get("id") or f"live-{int(time.time()*1000)}")
             self.open_orders[oid] = OpenOrder(
                 order_id=oid,

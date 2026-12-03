@@ -128,6 +128,7 @@ def reset_mode() -> dict[str, Any]:
 
 class LiveArmRequest(BaseModel):
     armed: bool
+    reset_kill: bool = False
 
 
 @app.get("/api/live/status")
@@ -137,6 +138,8 @@ def live_status() -> dict[str, Any]:
 
 @app.post("/api/live/arm")
 def live_arm(req: LiveArmRequest) -> dict[str, Any]:
+    if req.reset_kill:
+        sim.live_executor.reset_kill_switch()
     ok, msg = sim.live_executor.arm(req.armed)
     return {"ok": ok, "message": msg, "status": sim.live_executor.get_status()}
 
