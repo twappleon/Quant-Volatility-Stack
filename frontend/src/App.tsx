@@ -126,13 +126,23 @@ export default function App() {
   }
 
   const sel = snap.markets[selectedMarket] || Object.values(snap.markets)[0];
+  const audit = (snap as SnapshotPayload & {paper_audit?: {
+    status: string; observations: number; fills: number; settled_markets: number;
+    net_pnl_usd: number | null; error: string; markets: Record<string,{slug:string; up:number; down:number; book_timestamp:number}> }
+  }).paper_audit;
+  const verifiedMarket = audit?.markets[selectedMarket];
   const btc = snap.markets['BTC-15M'] || sel;
   const marketIds = Object.keys(snap.markets);
 
   return (
     <div className="terminal-shell">
       <style>{'.terminal-shell header button { display:none!important }'}</style>
-      <div style={{padding: '7px 12px', background: '#12314a', color: '#fff', fontSize: 14}}>唯讀模擬串流 · 合成行情，不是 Polymarket 即時盤口 · 不支援真實下單</div>
+      <div style={{padding: '7px 12px', background: '#12314a', color: '#fff', fontSize: 14}}>實盤行情 · 模擬成交 · 不接錢包／不下真單</div>
+      {audit && <div style={{padding:'8px 12px',background:'#0d1c2b',color:'#dbe9f6',fontSize:13}}>
+        {audit.status === 'live-paper' ? '已核實真實行情' : '等候新鮮盤口 · 已停算'} · 模擬成交 {audit.fills} 筆 · 官方結算 {audit.settled_markets} 場 ·
+        扣費後 {audit.net_pnl_usd === null ? '尚無結算樣本' : `US$${audit.net_pnl_usd.toFixed(2)}`}
+        <div>{verifiedMarket ? `${verifiedMarket.slug} · UP ${verifiedMarket.up} / DOWN ${verifiedMarket.down} · ${new Date(verifiedMarket.book_timestamp*1000).toISOString()}` : '所選合約沒有可用的新報價'}</div>
+      </div>}
       {/* TOP BAR */}
       <header
         style={{
@@ -267,7 +277,7 @@ export default function App() {
           </button>
           <span className="live-badge" style={{ marginLeft: 4 }}>
             <span className="live-dot" style={{ background: wsStatus === 'live' ? '#10b981' : '#f59e0b' }} />
-            {wsStatus === 'live' ? 'SIM CONNECTED' : wsStatus === 'offline' ? 'SIM OFFLINE' : 'SIM CONNECTING'}
+            {wsStatus === 'live' ? 'PAPER WS CONNECTED' : wsStatus === 'offline' ? 'PAPER WS OFFLINE' : 'PAPER WS CONNECTING'}
           </span>
         </div>
       </header>
