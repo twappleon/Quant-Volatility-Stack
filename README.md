@@ -4,6 +4,12 @@ Polymarket 5m/15m Crypto Up/Down Quantitative Trading Terminal & Paper/Shadow Si
 
 - Telegram: https://t.me/rockettem
 
+## Dashboard preview
+
+![Quant Volatility Stack dashboard in Shadow Mode](docs/images/shadow-mode-dashboard.png)
+
+Shadow Mode uses live market data with simulated fills. The displayed P&L is simulated, not a live trading result.
+
 ## Core Models
 
 1. **HAR Volatility Model** (`backend/quant_engine.py`):
