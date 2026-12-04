@@ -12,6 +12,7 @@ import {
 import { SnapshotPayload } from './types';
 
 export default function App() {
+  const [selectedMarket, setSelectedMarket] = useState('BTC-15M');
   const [snap, setSnap] = useState<SnapshotPayload | null>(null);
   const [wsStatus, setWsStatus] = useState<'connecting' | 'live' | 'offline'>('connecting');
   const [showParams, setShowParams] = useState(false);
@@ -94,15 +95,7 @@ export default function App() {
   }, [syncLocalParams]);
 
   const postConfig = async (body: Record<string, unknown>) => {
-    const res = await fetch('/api/config', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    if (res.ok) {
-      const data: SnapshotPayload = await res.json();
-      setSnap(data);
-    }
+    if (typeof body.selected_market === 'string') setSelectedMarket(body.selected_market);
   };
 
   const handleCalibrate = async () => {
@@ -132,12 +125,14 @@ export default function App() {
     );
   }
 
-  const sel = snap.markets[snap.selected_market] || Object.values(snap.markets)[0];
+  const sel = snap.markets[selectedMarket] || Object.values(snap.markets)[0];
   const btc = snap.markets['BTC-15M'] || sel;
   const marketIds = Object.keys(snap.markets);
 
   return (
     <div className="terminal-shell">
+      <style>{'.terminal-shell header button { display:none!important }'}</style>
+      <div style={{padding: '7px 12px', background: '#12314a', color: '#fff', fontSize: 14}}>唯讀模擬串流 · 合成行情，不是 Polymarket 即時盤口 · 不支援真實下單</div>
       {/* TOP BAR */}
       <header
         style={{
@@ -272,7 +267,7 @@ export default function App() {
           </button>
           <span className="live-badge" style={{ marginLeft: 4 }}>
             <span className="live-dot" style={{ background: wsStatus === 'live' ? '#10b981' : '#f59e0b' }} />
-            {wsStatus.toUpperCase()}
+            {wsStatus === 'live' ? 'SIM CONNECTED' : wsStatus === 'offline' ? 'SIM OFFLINE' : 'SIM CONNECTING'}
           </span>
         </div>
       </header>
@@ -543,7 +538,7 @@ export default function App() {
                 {marketIds.map((mid) => (
                   <button
                     key={mid}
-                    className={`btn-term ${mid === snap.selected_market ? 'active' : ''}`}
+                    className={`btn-term ${mid === selectedMarket ? 'active' : ''}`}
                     style={{ padding: '1px 6px', fontSize: 9 }}
                     onClick={() => postConfig({ selected_market: mid })}
                   >
@@ -683,7 +678,7 @@ export default function App() {
               </span>
             </div>
             <div className="panel-body">
-              <PhasePortraitChart points={snap.phase_portrait} selectedId={snap.selected_market} />
+              <PhasePortraitChart points={snap.phase_portrait} selectedId={selectedMarket} />
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4, marginTop: 6, fontSize: 9 }}>
                 {snap.phase_portrait.slice(0, 4).map((p) => (
                   <div
