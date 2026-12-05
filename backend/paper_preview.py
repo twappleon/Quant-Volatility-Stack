@@ -15,7 +15,9 @@ from starlette.responses import HTMLResponse, PlainTextResponse, JSONResponse
 KEY = os.environ.get("PAPER_PREVIEW_ACCESS", "")
 assert len(KEY) >= 32, "PAPER_PREVIEW_ACCESS must be a strong token"
 assert not sim.live_executor.env_enabled and not sim.live_executor.armed
-shadow = Shadow(sim)
+JOURNAL_PATH = os.environ.get("PAPER_JOURNAL_PATH", "")
+assert os.path.isabs(JOURNAL_PATH), "PAPER_JOURNAL_PATH must be an absolute path on persistent storage"
+shadow = Shadow(sim, JOURNAL_PATH)
 original_snapshot = sim.get_snapshot
 
 def strict_snapshot():
