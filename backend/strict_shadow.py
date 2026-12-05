@@ -4,6 +4,7 @@ from collections import deque
 from datetime import datetime, timezone
 import json
 import math
+import sqlite3
 import time
 import uuid
 import httpx
@@ -41,8 +42,57 @@ def official_winner(row, condition):
         return None
     return outcomes[prices.index(1.)].upper()
 
+def cross_checked_winner(gamma, market, expected):
+    """Require agreement across official endpoints for the exact recorded tokens."""
+    condition = expected["condition"]
+    if (gamma.get("conditionId") != condition or market.get("condition_id") != condition
+            or gamma.get("closed") is not True or market.get("closed") is not True):
+        return None
+    # Do not let an explicit non-final UMA status fall through to the fallback.
+    if gamma.get("umaResolutionStatus") not in (None, "", "resolved"):
+        return None
+    try:
+        outcomes = [x.upper() for x in array(gamma["outcomes"])]
+        ids = array(gamma["clobTokenIds"])
+        prices = [float(x) for x in array(gamma["outcomePrices"])]
+        tokens = market["tokens"]
+        if (len(outcomes) != 2 or len(ids) != 2 or len(set(ids)) != 2 or set(outcomes) != {"UP", "DOWN"}
+                or sorted(prices) != [0., 1.] or len(tokens) != 2):
+            return None
+        sides = dict(zip(outcomes, ids, strict=True))
+        if sides != expected["sides"] or {t["outcome"].upper(): t["token_id"] for t in tokens} != sides:
+            return None
+        if any(type(t.get("winner")) is not bool for t in tokens):
+            return None
+        winners = [t["outcome"].upper() for t in tokens if t["winner"]]
+        winner = outcomes[prices.index(1.)]
+        return winner if winners == [winner] else None
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+
+class Journal:
+    """Single writer, crash-safe append before updating volatile state."""
+    def __init__(self, path):
+        self.db = sqlite3.connect(path)
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=FULL")
+        with self.db:
+            self.db.execute("CREATE TABLE IF NOT EXISTS journal(id INTEGER PRIMARY KEY, event_key TEXT UNIQUE NOT NULL, payload TEXT NOT NULL)")
+    def record(self, key, payload):
+        with self.db:
+            result = self.db.execute("INSERT OR IGNORE INTO journal(event_key,payload) VALUES (?,?)",
+                                     (key, json.dumps(payload, allow_nan=False, sort_keys=True)))
+            if not result.rowcount:
+                stored, = self.db.execute("SELECT payload FROM journal WHERE event_key=?", (key,)).fetchone()
+                if json.loads(stored) != payload:
+                    raise ValueError("conflicting paper journal event")
+        return bool(result.rowcount)
+    def restore(self):
+        return [json.loads(row[0]) for row in self.db.execute("SELECT payload FROM journal ORDER BY id")]
+
+
 class Shadow:
-    def __init__(self, sim):
+    def __init__(self, sim, journal_path=None):
         self.sim = sim
         self.session = uuid.uuid4().hex[:12]
         self.started = time.time()
@@ -57,6 +107,8 @@ class Shadow:
         self.fills = 0
         self.fee = 0.
         self.last_settle_check = 0.
+        self.settlement_errors = 0
+        self.journal = Journal(journal_path) if journal_path else None
         self.last_spot = 0.
         self.last_live = 0.
         self.last_error = ""
@@ -72,6 +124,17 @@ class Shadow:
             for attr in ("prices","candles","edge_history","vol_history"):
                 getattr(m,attr).clear()
             m.last_valuation = None
+        if self.journal:
+            events = self.journal.restore()
+            if not events:
+                self.journal.record("session", dict(kind="session", session=self.session, started=self.started))
+            else:
+                first, *events = events
+                if first["kind"] != "session":
+                    raise ValueError("paper journal missing session header")
+                self.session, self.started = first["session"], first["started"]
+                for event in events:
+                    self.apply(event)
 
     async def get(self, c, url, params=None):
         r = await c.get(url, params=params)
@@ -162,31 +225,65 @@ class Shadow:
         if shares<5. or gross<4.95:
             return
         fee=d["rate"]*w
-        pos=self.position(d["slug"])
-        pos[side]+=shares; pos["cost"]+=gross+fee; pos["fee"]+=fee; pos["fills"]+=1; pos["last"]=now
-        self.fills+=1; self.fee+=fee
-        self.pending[d["slug"]]=d
+        self.record_fill(d,side,shares,gross,fee,now,mark["book_timestamp"])
         mark["last_fill"]={"side":side,"shares":shares,"cost":gross,"fee":fee,"snapshot":mark["book_timestamp"]}
+
+    def append(self, key, event):
+        if not self.journal or self.journal.record(key,event):
+            self.apply(event)
+
+    def record_fill(self, market, side, shares, cost, fee, now, book_time):
+        event=dict(kind="fill",market=market,side=side,shares=shares,cost=cost,fee=fee,at=now,book_time=book_time)
+        self.append(f"fill:{market['slug']}:{side}",event)
+
+    def apply(self, event):
+        if event["kind"] == "fill":
+            data=event["market"]
+            slug=data["slug"]
+            pos=self.position(slug)
+            pos[event["side"]]+=event["shares"]
+            pos["cost"]+=event["cost"]+event["fee"]
+            pos["fee"]+=event["fee"]
+            pos["fills"]+=1
+            pos["last"]=event["at"]
+            self.fills+=1
+            self.fee+=event["fee"]
+            self.pending[slug]=data
+        elif event["kind"] == "settlement":
+            slug,winner=event["slug"],event["winner"]
+            p=self.inventory.pop(slug)
+            self.pending.pop(slug)
+            pnl=p[winner]-p["cost"]
+            self.pnl+=pnl
+            self.peak=max(self.peak,self.pnl)
+            self.loss_drawdown=max(self.loss_drawdown,self.peak-self.pnl)
+            self.settled.append(dict(slug=slug,winner=winner,pnl=round(pnl,4),fee=round(p["fee"],4),time=event["at"]))
+        else:
+            raise ValueError("unknown paper journal event")
 
     async def settle(self,c,now):
         if now-self.last_settle_check<30:
             return
         self.last_settle_check=now
-        due=[(s,d) for s,d in self.pending.items() if now>=d["end"]][:16]
+        due=[(s,d) for s,d in self.pending.items() if now>=d["end"]]
+        if not due:
+            return
+        batch=due[:16]
         async def one(slug,d):
             try:
-                row=await self.get(c,f"{GAMMA}/markets/slug/{slug}")
-                winner=official_winner(row,d["condition"])
+                row,market=await asyncio.gather(
+                    self.get(c,f"{GAMMA}/markets/slug/{slug}"),
+                    self.get(c,f"{CLOB}/markets/{d['condition']}"))
+                winner=cross_checked_winner(row,market,d)
             except (ValueError,KeyError,TypeError,httpx.HTTPError):
+                self.settlement_errors+=1
                 return
-            if winner:
-                p=self.inventory.pop(slug)
-                self.pending.pop(slug)
-                pnl=p[winner]-p["cost"]
-                self.pnl+=pnl; self.peak=max(self.peak,self.pnl)
-                self.loss_drawdown=max(self.loss_drawdown,self.peak-self.pnl)
-                self.settled.append(dict(slug=slug,winner=winner,pnl=round(pnl,4),fee=round(p["fee"],4),time=now))
-        await asyncio.gather(*(one(s,d) for s,d in due))
+            if winner and slug in self.pending:
+                self.append("settlement:"+slug,dict(kind="settlement",slug=slug,winner=winner,at=now))
+        await asyncio.gather(*(one(s,d) for s,d in batch))
+        for slug,_ in batch:
+            if slug in self.pending:
+                self.pending[slug] = self.pending.pop(slug)
 
     async def poll(self):
         async with httpx.AsyncClient(timeout=4.,trust_env=True,headers={"Cache-Control":"no-cache"}) as c:
@@ -230,4 +327,4 @@ class Shadow:
         return dict(session=self.session,started=self.started,checked=now,status="live-paper" if live else "waiting-live-feed",
                     markets=live,error=self.last_error, last_live=self.last_live, observations=len(self.prices), fills=self.fills,
                     open_markets=len(self.pending),settled_markets=len(self.settled),net_pnl_usd=round(self.pnl,4) if self.settled else None,
-                    fees_usd=round(self.fee,4),max_realized_drawdown_usd=round(self.loss_drawdown,4),recent_settlements=self.settled[-96:])
+                    fees_usd=round(self.fee,4),settlement_fetch_errors=self.settlement_errors,journal_enabled=self.journal is not None,max_realized_drawdown_usd=round(self.loss_drawdown,4),recent_settlements=self.settled[-96:])
