@@ -442,7 +442,20 @@ export default function App() {
       <main className="main-grid">
         {/* LEFT COLUMN */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          {/* WALLET / PNL */}
+          {/* The hosted preview never shows legacy simulator KPI defaults. */}
+          {audit ? (
+            <section className="terminal-panel">
+              <div className="panel-header">PAPER · OFFICIAL SETTLEMENT</div>
+              <div className="panel-body">
+                <div style={{fontSize: 9, color: '#6c829d'}}>NET PNL AFTER SIMULATED FEES</div>
+                <div style={{fontSize: 22, margin: '2px 0 8px'}}>
+                  {audit.net_pnl_usd === null ? '尚無結算樣本' :
+                   new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD', signDisplay: 'exceptZero'}).format(audit.net_pnl_usd)}
+                </div>
+                <div style={{fontSize: 10}}>模擬成交 {audit.fills} · 已結算 {audit.settled_markets}</div>
+              </div>
+            </section>
+          ) : (
           <section className="terminal-panel">
             <div className="panel-header">
               <span>PAPER SIM · HAR-T ENGINE</span>
@@ -481,6 +494,7 @@ export default function App() {
               </div>
             </div>
           </section>
+          )}
 
           {/* PAYOFF BOWTIE */}
           <section className="terminal-panel">
