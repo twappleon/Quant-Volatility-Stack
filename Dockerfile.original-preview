@@ -1,0 +1,16 @@
+FROM node:22-bookworm-slim AS frontend
+WORKDIR /app/frontend
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY frontend/ ./
+RUN npm run build
+
+FROM python:3.12-slim
+WORKDIR /app
+RUN pip install --no-cache-dir fastapi==0.121.3 uvicorn==0.38.0 websockets==15.0.1 httpx==0.28.1
+COPY backend/*.py ./backend/
+COPY --from=frontend /app/frontend/dist ./frontend/dist
+ENV PORT=10000 LIVE_TRADING_ENABLED=false AUTO_REDEEM_ENABLED=false
+RUN useradd -r qvs && mkdir -p /app/backend/data && chown qvs /app/backend/data
+USER qvs
+CMD ["sh","-c","exec uvicorn --app-dir backend original_preview:app --host 0.0.0.0 --port \"$PORT\""]
