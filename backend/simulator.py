@@ -715,6 +715,7 @@ class QuantStackSimulator:
         edge: float = 0.0
         reason: str = ""
 
+        max_sane_edge = 0.12
         # 3. Prefer risk-free matched-pair hedge when pair_cost <= 0.975
         if st.up_shares > st.down_shares + 10 and quote_dn > 0.05 and (st.up_vwap + quote_dn <= 0.975):
             action, side, px, fair, edge = "HEDGE", "DOWN", quote_dn, val.p_down, edge_dn
@@ -722,10 +723,10 @@ class QuantStackSimulator:
         elif st.down_shares > st.up_shares + 10 and quote_up > 0.05 and (st.down_vwap + quote_up <= 0.975):
             action, side, px, fair, edge = "HEDGE", "UP", quote_up, val.p_up, edge_up
             reason = f"guard_hedge pair={st.down_vwap + px:.3f}"
-        elif edge_up >= min_maker_edge and edge_up >= edge_dn and quote_up >= st.bid_up and 0.30 <= quote_up <= 0.78:
+        elif min_maker_edge <= edge_up <= max_sane_edge and edge_up >= edge_dn and quote_up >= st.bid_up and 0.35 <= quote_up <= 0.58:
             action, side, px, fair, edge = "BUY UP", "UP", quote_up, val.p_up, edge_up
             reason = f"guard_bid +{edge*100:.1f}c"
-        elif edge_dn >= min_maker_edge and quote_dn >= st.bid_down and 0.30 <= quote_dn <= 0.78:
+        elif min_maker_edge <= edge_dn <= max_sane_edge and quote_dn >= st.bid_down and 0.35 <= quote_dn <= 0.58:
             action, side, px, fair, edge = "BUY DOWN", "DOWN", quote_dn, val.p_down, edge_dn
             reason = f"guard_bid +{edge*100:.1f}c"
 
