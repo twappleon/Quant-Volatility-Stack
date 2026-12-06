@@ -192,6 +192,7 @@ def student_t_valuation(
     nu: float = 4.5,
     mu_annual: float = 0.0,
     samples_per_minute: int = 60,
+    min_vol_ann: float = 0.0,
 ) -> ValuationResult:
     """
     Compute HAR volatility + Student-t fair probability p_Up and p_Down.
@@ -204,6 +205,13 @@ def student_t_valuation(
     ln_v_tau, v_tau = har_predict_variance(
         rv_1, rv_5, rv_15, tau_seconds, horizon_seconds, har_params
     )
+
+    if min_vol_ann > 0.0:
+        tau_min_eff = max(tau_seconds, 1.0) / 60.0
+        min_v_1m = (min_vol_ann ** 2) / 525600.0
+        if (v_tau / tau_min_eff) < min_v_1m:
+            v_tau = min_v_1m * tau_min_eff
+            ln_v_tau = math.log(max(v_tau, 1e-12))
 
     # Scale parameter s_tau for Student-t with nu > 2: Var = s^2 * nu / (nu - 2)
     nu_eff = max(nu, 2.05)

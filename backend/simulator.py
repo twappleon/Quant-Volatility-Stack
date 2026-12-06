@@ -722,10 +722,10 @@ class QuantStackSimulator:
         elif st.down_shares > st.up_shares + 10 and quote_up > 0.05 and (st.down_vwap + quote_up <= 0.975):
             action, side, px, fair, edge = "HEDGE", "UP", quote_up, val.p_up, edge_up
             reason = f"guard_hedge pair={st.down_vwap + px:.3f}"
-        elif edge_up >= min_maker_edge and edge_up >= edge_dn and quote_up >= st.bid_up and quote_up >= 0.30:
+        elif edge_up >= min_maker_edge and edge_up >= edge_dn and quote_up >= st.bid_up and 0.30 <= quote_up <= 0.78:
             action, side, px, fair, edge = "BUY UP", "UP", quote_up, val.p_up, edge_up
             reason = f"guard_bid +{edge*100:.1f}c"
-        elif edge_dn >= min_maker_edge and quote_dn >= st.bid_down and quote_dn >= 0.30:
+        elif edge_dn >= min_maker_edge and quote_dn >= st.bid_down and 0.30 <= quote_dn <= 0.78:
             action, side, px, fair, edge = "BUY DOWN", "DOWN", quote_dn, val.p_down, edge_dn
             reason = f"guard_bid +{edge*100:.1f}c"
 
@@ -962,6 +962,7 @@ class QuantStackSimulator:
                 prices=list(st.prices),
                 har_params=self.har_params,
                 nu=self.nu,
+                min_vol_ann=st.config.base_vol_ann * 0.55,
             )
             st.last_valuation = val
             if poly_book:
