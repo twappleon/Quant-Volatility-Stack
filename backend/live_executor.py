@@ -166,10 +166,10 @@ class LiveExecutor:
         if feed_age_sec > self.limits.max_feed_stale_sec:
             self.trigger_kill_switch(f"Feed stale ({feed_age_sec:.1f}s > {self.limits.max_feed_stale_sec}s)")
             return False, self.kill_reason
-        if notional_usd > self.limits.max_order_usd:
+        if notional_usd > self.limits.max_order_usd + 0.01:
             return False, f"Order ${notional_usd:.2f} > max_order_usd ${self.limits.max_order_usd:.2f}"
         cur_exp = self.market_exposure_usd.get(market_id, 0.0)
-        if cur_exp + notional_usd > self.limits.max_market_exposure_usd:
+        if cur_exp + notional_usd > self.limits.max_market_exposure_usd + 0.01:
             return False, f"Exposure ${cur_exp + notional_usd:.2f} > max ${self.limits.max_market_exposure_usd:.2f}"
         return True, "OK"
 
