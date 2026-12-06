@@ -131,6 +131,10 @@ export interface SnapshotPayload {
   };
   kpis: {
     all_time_pnl: number;
+    base_bankroll_usd?: number;
+    active_bankroll_usd?: number;
+    withdrawn_profit_usd?: number;
+    sweep_count?: number;
     win_rate: number;
     trades_count: number;
     flips_count: number;

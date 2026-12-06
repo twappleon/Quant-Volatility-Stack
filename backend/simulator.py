@@ -188,6 +188,11 @@ class QuantStackSimulator:
 
         # Seed realistic initial session state so dashboard is immediately rich
         self.all_time_pnl: float = 1482.40
+        self.base_bankroll_usd: float = 50.0
+        self.active_bankroll_usd: float = 50.0
+        self.withdrawn_profit_usd: float = 0.0
+        self.sweep_count: int = 0
+        self.auto_sweep_enabled: bool = True
         self.total_wins: int = 41
         self.total_losses: int = 33
         self.flips_count: int = 19
@@ -201,6 +206,9 @@ class QuantStackSimulator:
             f"stats:{self.mode}",
             {
                 "all_time_pnl": self.all_time_pnl,
+                "active_bankroll_usd": self.active_bankroll_usd,
+                "withdrawn_profit_usd": self.withdrawn_profit_usd,
+                "sweep_count": self.sweep_count,
                 "total_wins": self.total_wins,
                 "total_losses": self.total_losses,
                 "flips_count": self.flips_count,
@@ -216,11 +224,17 @@ class QuantStackSimulator:
         stats = self.storage.get_kv(f"stats:{mode}")
         if stats:
             self.all_time_pnl = float(stats.get("all_time_pnl", 0.0))
+            self.active_bankroll_usd = float(stats.get("active_bankroll_usd", self.base_bankroll_usd))
+            self.withdrawn_profit_usd = float(stats.get("withdrawn_profit_usd", 0.0))
+            self.sweep_count = int(stats.get("sweep_count", 0))
             self.total_wins = int(stats.get("total_wins", 0))
             self.total_losses = int(stats.get("total_losses", 0))
             self.flips_count = int(stats.get("flips_count", 0))
         elif mode == "shadow":
             self.all_time_pnl = 0.0
+            self.active_bankroll_usd = self.base_bankroll_usd
+            self.withdrawn_profit_usd = 0.0
+            self.sweep_count = 0
             self.total_wins = 0
             self.total_losses = 0
             self.flips_count = 0
@@ -267,6 +281,9 @@ class QuantStackSimulator:
     def reset_current_mode(self) -> None:
         self.storage.clear_mode(self.mode)
         self.all_time_pnl = 0.0
+        self.active_bankroll_usd = self.base_bankroll_usd
+        self.withdrawn_profit_usd = 0.0
+        self.sweep_count = 0
         self.total_wins = 0
         self.total_losses = 0
         self.flips_count = 0
@@ -402,6 +419,7 @@ class QuantStackSimulator:
 
         if total_cost > 0:
             self.all_time_pnl += pnl
+            self.active_bankroll_usd = max(0.0, self.active_bankroll_usd + pnl)
             st.market_pnl += pnl
             self.pnl_history.append(self.all_time_pnl)
             self.settlement_pnls.append(pnl)
@@ -411,6 +429,20 @@ class QuantStackSimulator:
             else:
                 self.total_losses += 1
                 st.losses += 1
+
+            # Auto-Sweep Profit: withdraw any excess above base_bankroll_usd and keep running small
+            if self.auto_sweep_enabled and self.active_bankroll_usd > self.base_bankroll_usd + 0.01:
+                swept = round(self.active_bankroll_usd - self.base_bankroll_usd, 2)
+                self.withdrawn_profit_usd = round(self.withdrawn_profit_usd + swept, 2)
+                self.active_bankroll_usd = self.base_bankroll_usd
+                self.sweep_count += 1
+                self.decision_log.appendleft(
+                    DecisionLogEntry(
+                        ts_str=time.strftime("%M:%S", time.gmtime(now)),
+                        tag="payout",
+                        message=f"AUTO-SWEEP +${swept:.2f} withdrawn -> Active ${self.active_bankroll_usd:.2f} (Total Swept ${self.withdrawn_profit_usd:.2f})",
+                    )
+                )
 
             self.storage.record_settlement(
                 ts=now,
@@ -1083,6 +1115,10 @@ class QuantStackSimulator:
             },
             "kpis": {
                 "all_time_pnl": round(self.all_time_pnl, 2),
+                "base_bankroll_usd": round(self.base_bankroll_usd, 2),
+                "active_bankroll_usd": round(self.active_bankroll_usd, 2),
+                "withdrawn_profit_usd": round(self.withdrawn_profit_usd, 2),
+                "sweep_count": self.sweep_count,
                 "win_rate": round(win_rate, 1),
                 "trades_count": len(self.trades),
                 "flips_count": self.flips_count,

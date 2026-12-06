@@ -244,6 +244,13 @@ export default function App() {
             {calibrating ? 'FITTING...' : 'OLS FIT HAR'}
           </button>
           <button
+            className="btn-term"
+            onClick={() => fetch('/api/reset', { method: 'POST' }).then((r) => r.ok && r.json()).then((d) => d && setSnap(d))}
+            title="Reset current mode PnL & swept profit to $0.00 ($50 small bankroll)"
+          >
+            RESET
+          </button>
+          <button
             className={`btn-term ${showParams ? 'active' : ''}`}
             onClick={() => setShowParams((v) => !v)}
             style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
@@ -460,18 +467,20 @@ export default function App() {
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6, fontSize: 9.5 }}>
                 <div>
-                  <div style={{ color: '#6c829d', fontSize: 8 }}>AVG FILL</div>
-                  <div style={{ fontWeight: 700 }}>${snap.kpis.avg_fill.toFixed(2)}</div>
+                  <div style={{ color: '#6c829d', fontSize: 8 }}>ACTIVE BANKROLL</div>
+                  <div style={{ fontWeight: 700, color: '#22d3ee' }}>
+                    ${(snap.kpis.active_bankroll_usd ?? 50).toFixed(2)}
+                  </div>
+                </div>
+                <div>
+                  <div style={{ color: '#6c829d', fontSize: 8 }}>SWEPT PROFIT ({snap.kpis.sweep_count ?? 0}x)</div>
+                  <div style={{ fontWeight: 700, color: '#10b981' }}>
+                    +${(snap.kpis.withdrawn_profit_usd ?? 0).toFixed(2)}
+                  </div>
                 </div>
                 <div>
                   <div style={{ color: '#6c829d', fontSize: 8 }}>WIN RATE</div>
                   <div style={{ fontWeight: 700, color: '#10b981' }}>{snap.kpis.win_rate.toFixed(1)}%</div>
-                </div>
-                <div>
-                  <div style={{ color: '#6c829d', fontSize: 8 }}>AVG HOLD</div>
-                  <div style={{ fontWeight: 700 }}>
-                    {Math.floor(snap.kpis.avg_hold_sec / 60)}M {snap.kpis.avg_hold_sec % 60}S
-                  </div>
                 </div>
               </div>
             </div>
